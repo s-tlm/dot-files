@@ -15,6 +15,7 @@ import { findRepository } from "./repo.ts";
 
 /** Status key pi-fast-lane publishes while fast mode is on, when its `footer.mode` is `status`. */
 const FAST_STATUS_KEY = "pi-fast-lane";
+const WATCH_STATUS_KEY = "workflow-watch";
 const FAST_FRAME_MS = 100;
 /** Picks up check and review changes made outside Pi. Unchanged polls get a free 304 from GitHub. */
 const PR_POLL_MS = 15_000;
@@ -121,7 +122,7 @@ export default function (pi: ExtensionAPI) {
                         const fast = extensionStatuses.has(FAST_STATUS_KEY);
                         animate(fast);
                         const statuses = Array.from(extensionStatuses.entries())
-                            .filter(([key]) => key !== "ponytail" && key !== FAST_STATUS_KEY)
+                            .filter(([key]) => key !== "ponytail" && key !== FAST_STATUS_KEY && key !== WATCH_STATUS_KEY)
                             .sort(([a], [b]) => a.localeCompare(b))
                             .map(([, text]) => text);
 
@@ -141,6 +142,7 @@ export default function (pi: ExtensionAPI) {
                                 showProvider: footerData.getAvailableProviderCount() > 1,
                                 fastFrame: fast ? Math.floor(Date.now() / FAST_FRAME_MS) : undefined,
                                 ponytail: extensionStatuses.get("ponytail"),
+                                watching: extensionStatuses.has(WATCH_STATUS_KEY),
                                 statuses,
                             },
                             width,

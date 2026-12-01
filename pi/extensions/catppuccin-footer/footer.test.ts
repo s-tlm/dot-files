@@ -215,6 +215,25 @@ describe("renderFooter location line", () => {
         assert.equal(location.trimEnd(), `${ICONS.folder} /srv/app  ${ICONS.branch} main`);
     });
 
+    test("right-aligns the branch and eyes while a workflow is watched", () => {
+        const [location] = renderFooter(state({ watching: true, sessionName: "work" }), 60, recordingPainter());
+        assert.ok(location.startsWith(`${ICONS.repo} pi`));
+        assert.ok(location.endsWith(`${ICONS.session} work  ${ICONS.branch} main 👀`));
+        assert.equal([...location].length, 60);
+    });
+
+    test("puts the eyes beside the right-aligned directory without a branch", () => {
+        const [location] = renderFooter(state({ watching: true, repo: undefined, branch: null, cwd: "/home/sam/notes" }), 60, recordingPainter());
+        assert.ok(location.endsWith(`${ICONS.folder} ~/notes 👀`));
+        assert.equal([...location].length, 60);
+    });
+
+    test("keeps the eyes visible in a narrow footer", () => {
+        const [location] = renderFooter(state({ watching: true, branch: "feat/a-long-branch" }), 8, recordingPainter());
+        assert.ok(location.endsWith("… 👀"));
+        assert.equal([...location].length, 8);
+    });
+
     test("right-aligns the session name", () => {
         const painter = recordingPainter();
         const [location] = renderFooter(state({ sessionName: "dbt\nrefactor" }), 60, painter);
@@ -581,8 +600,10 @@ describe("renderFooter with pi-tui", { skip: tuiModule ? false : "PI_TUI_MODULE 
         const [location] = renderFooter(busy, 100, painter);
         assert.ok(location.includes("\x1b[38;2;202;158;230m"), "repository name uses Frappé mauve");
         for (let width = 0; width <= 160; width += 1) {
-            for (const line of renderFooter(busy, width, painter)) {
-                assert.ok(tui.visibleWidth(line) <= width, `width ${width}: ${JSON.stringify(line)}`);
+            for (const watching of [false, true]) {
+                const lines = renderFooter({ ...busy, watching }, width, painter);
+                if (watching && width >= tui.visibleWidth("👀")) assert.ok(lines[0].includes("👀"));
+                for (const line of lines) assert.ok(tui.visibleWidth(line) <= width, `width ${width}: ${JSON.stringify(line)}`);
             }
         }
     });

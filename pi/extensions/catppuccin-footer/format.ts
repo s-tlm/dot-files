@@ -138,6 +138,7 @@ export interface FooterState {
     repo?: RepoInfo;
     /** Branch from Pi's watcher: a name, "detached", or null outside Git. */
     branch: string | null;
+    watching?: boolean;
     /** Open PR for the branch, shown after the branch name. */
     pullRequest?: PullRequest;
     sessionName?: string;
@@ -236,22 +237,23 @@ export function sanitiseStatus(text: string): string {
     return text.replace(/[\r\n\t]/g, " ").replace(/ +/g, " ").trim();
 }
 
-function location(state: FooterState, painter: Painter): string {
+function location(state: FooterState, width: number, painter: Painter): string {
     const parts: string[] = [];
+    const directory = () => painter.paint("blue", `${ICONS.folder} ${displayPath(state.cwd, state.home)}`);
+    const pr = state.branch ? state.pullRequest : undefined;
+    const prLabel = pr ? " " + painter.link(painter.paint(PR_COLOURS[pr.status], `#${pr.number}`, false, true), pr.url) : "";
+    const detached = state.branch === "detached";
+    const branch = state.branch
+        ? painter.paint(detached ? "peach" : "green", `${detached ? ICONS.detached : ICONS.branch} ${state.branch}`)
+        : "";
+
     if (state.repo) {
         parts.push(painter.paint("mauve", `${ICONS.repo} ${state.repo.name}`, true));
-    } else {
-        parts.push(painter.paint("blue", `${ICONS.folder} ${displayPath(state.cwd, state.home)}`));
+    } else if (!state.watching || branch) {
+        parts.push(directory());
     }
 
-    if (state.branch) {
-        const detached = state.branch === "detached";
-        const icon = detached ? ICONS.detached : ICONS.branch;
-        let branch = painter.paint(detached ? "peach" : "green", `${icon} ${state.branch}`);
-        const pr = state.pullRequest;
-        if (pr) branch += " " + painter.link(painter.paint(PR_COLOURS[pr.status], `#${pr.number}`, false, true), pr.url);
-        parts.push(branch);
-    }
+    if (branch && !state.watching) parts.push(branch + prLabel);
 
     if (state.repo) {
         const subpath = relative(state.repo.root, state.cwd);
@@ -260,7 +262,24 @@ function location(state: FooterState, painter: Painter): string {
         }
     }
 
-    return parts.join("  ");
+    const left = parts.join("  ");
+    const session = state.sessionName ? painter.paint("lavender", `${ICONS.session} ${sanitiseStatus(state.sessionName)}`) : "";
+    if (!state.watching) return align(left, session ? [session] : [], width, painter);
+
+    const eye = "👀";
+    const eyeWidth = painter.width(eye);
+    if (width < eyeWidth) return painter.truncate(left, width, "");
+    const label = branch || directory();
+    const target = painter.truncate(label, Math.max(0, width - eyeWidth - 1), "…");
+    const watch = target ? `${target} ${eye}` : eye;
+    const options = [
+        session && prLabel ? `${session}  ${watch}${prLabel}` : "",
+        session ? `${session}  ${watch}` : "",
+        prLabel ? watch + prLabel : "",
+        watch,
+    ].filter(Boolean);
+    const clippedLeft = painter.truncate(left, Math.max(0, width - painter.width(watch) - MIN_GAP), "…");
+    return align(clippedLeft, options, width, painter);
 }
 
 function metrics(state: FooterState, painter: Painter): string {
@@ -332,15 +351,16 @@ function align(left: string, rightLabels: readonly string[], width: number, pain
         leftWidth = painter.width(leftText);
     }
 
+    const gap = leftWidth > 0 ? MIN_GAP : 0;
     for (const right of rightLabels) {
         const rightWidth = painter.width(right);
-        if (leftWidth + MIN_GAP + rightWidth <= width) {
+        if (leftWidth + gap + rightWidth <= width) {
             return leftText + " ".repeat(width - leftWidth - rightWidth) + right;
         }
     }
 
     const last = rightLabels.at(-1);
-    const available = width - leftWidth - MIN_GAP;
+    const available = width - leftWidth - gap;
     if (!last || available <= 0) return leftText;
     const right = painter.truncate(last, available, "");
     return leftText + " ".repeat(width - leftWidth - painter.width(right)) + right;
@@ -348,12 +368,8 @@ function align(left: string, rightLabels: readonly string[], width: number, pain
 
 export function renderFooter(state: FooterState, width: number, painter: Painter): string[] {
     const safeWidth = Math.max(0, Math.floor(width));
-    const sessionLabels = state.sessionName
-        ? [painter.paint("lavender", `${ICONS.session} ${sanitiseStatus(state.sessionName)}`)]
-        : [];
-
     const lines = [
-        align(location(state, painter), sessionLabels, safeWidth, painter),
+        location(state, safeWidth, painter),
         align(metrics(state, painter), rightLabels(state, painter), safeWidth, painter),
     ];
 
