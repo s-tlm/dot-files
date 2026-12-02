@@ -298,11 +298,11 @@ test('Git dispatch creates a native registered worktree and keeps source edits u
   await mkdir(nested);
   await writeFile(join(f.cwd, 'seed.txt'), 'dirty\n');
   await writeFile(join(f.cwd, 'untracked.txt'), 'private source file\n');
-  const result = await f.client.dispatch('DATA-123', origin(nested), target);
+  const result = await f.client.dispatch('DATA-123', origin(nested), { ...target, title: ' Fix\x1b[31m the\n  loader\u202e ' });
   assert.deepEqual(f.requests.map(request => request.method),
     ['pane.get', 'worktree.list', 'worktree.create', 'agent.start', 'agent.get', 'agent.prompt']);
   assert.deepEqual(f.requests[1].params, { cwd: nested });
-  assert.deepEqual(f.requests[2].params, { cwd: f.cwd, branch: 'feat/data-123', base: f.base, label: 'DATA-123', focus: false });
+  assert.deepEqual(f.requests[2].params, { cwd: f.cwd, branch: 'feat/data-123', base: f.base, label: 'DATA-123 - Fix the loader', focus: false });
   assert.equal(f.requests[3].params.pane_id, 'w2:p1');
   assert.deepEqual(f.requests[3].params.args, ['--thinking', 'xhigh']);
   assert.equal(result.workspace_id, 'w2');

@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { validateProject, validateSite } from './settings.mjs';
+import { safeText } from './browser.mjs';
 
 const exec = promisify(execFile);
 
@@ -123,7 +124,7 @@ export class Herdr {
     });
   }
 
-  async dispatch(key, origin, { cwd = origin?.focused_pane_cwd, site, project } = {}) {
+  async dispatch(key, origin, { cwd = origin?.focused_pane_cwd, site, project, title } = {}) {
     origin = validateOrigin(origin);
     try {
       site = validateSite(site);
@@ -134,6 +135,9 @@ export class Herdr {
     if (typeof key !== 'string' || !new RegExp(`^${project}-[1-9][0-9]*$`).test(key)) {
       throw failure('INVALID_KEY', `Choose a valid ${project} ticket key.`);
     }
+    // Ticket summaries are untrusted; keep the workspace label to one plain line.
+    const summary = safeText(title).replace(/\s+/g, ' ').trim();
+    const label = summary ? `${key} - ${summary}` : key;
     const stateDir = this.stateDir;
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     const info = await lstat(stateDir);
@@ -219,7 +223,7 @@ export class Herdr {
       if (worktree) {
         // shortcut: Herdr has no create-only branch flag; use one when available to close this preflight race.
         const created = await this.request('worktree.create', {
-          cwd: worktree.cwd, branch: worktree.branch, base: worktree.base, label: key, focus: false,
+          cwd: worktree.cwd, branch: worktree.branch, base: worktree.base, label, focus: false,
         });
         workspace_id = created?.workspace?.workspace_id;
         pane_id = created?.root_pane?.pane_id;
