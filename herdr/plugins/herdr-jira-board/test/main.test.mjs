@@ -174,7 +174,7 @@ for (const scenario of [
     if (scenario.writes.includes('dispatch')) {
       const index = events.findIndex(e => e.name === 'dispatch');
       assert.equal(events[index - 1].name, 'scope');
-      assert.deepEqual(events[index].value, { key: 'DATA-1', origin, cwd: dir, site: jiraSettings.site, project: jiraSettings.project, rest: {} });
+      assert.deepEqual(events[index].value, { key: 'DATA-1', origin, cwd: dir, site: jiraSettings.site, project: jiraSettings.project, rest: { title: 'Ticket' } });
     }
     assert.equal(events.filter(e => e.name === 'credentials').length, 1);
     assert.deepEqual(events.filter(e => e.name === 'jira').map(e => e.value), [{ email: 'test@example.invalid', token: 'test-only', ...jiraSettings }]);

@@ -76,7 +76,10 @@ async function main() {
         if (action.action === 'd') {
           process.stderr.write(`${key}: checking scope and starting peon...\n`);
           await jira.assertScope(key);
-          const dispatched = await herdr.dispatch(key, origin, { cwd: origin.focused_pane_cwd, site: config.site, project: config.project });
+          const dispatched = await herdr.dispatch(key, origin, {
+            cwd: origin.focused_pane_cwd, site: config.site, project: config.project,
+            title: issues.find(i => i.key === key)?.fields?.summary,
+          });
           state.header = `${key}: peon started${dispatched?.branch ? ` in ${dispatched.branch} (Herdr worktree)` : ''}. Plan approval is still required.`;
           continue;
         }
