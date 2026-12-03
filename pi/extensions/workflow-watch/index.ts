@@ -83,7 +83,7 @@ export default function (pi: ExtensionAPI) {
             }
             if (action) return ctx.ui.notify("Usage: /watches [cancel <id|all>]", "warning");
             const watches = watcher.list();
-            ctx.ui.notify(watches.length ? watches.map((w) => `• ${w.label}`).join("\n") : "No active watches", "info");
+            ctx.ui.notify(watches.length ? watches.map((w) => `• #${w.id} ${w.label}`).join("\n") : "No active watches", "info");
         },
     });
 

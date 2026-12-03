@@ -33,7 +33,7 @@ If pi runs a command that looks like it started background work (for example `gi
 
 ## Commands
 
-- `/watches` lists the active watches by name, one bullet per line.
+- `/watches` lists the active watches by ID and name, one bullet per line.
 - `/watches cancel <id|all>` cancels one watch or all of them.
 
 ## Run the tests
