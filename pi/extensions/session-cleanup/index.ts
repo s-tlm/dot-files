@@ -1,7 +1,7 @@
 import { realpath } from "node:fs/promises";
 import { Type } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { planGit } from "./git.ts";
+import { planGit, type Removal } from "./git.ts";
 import { planJira } from "./jira.ts";
 
 const TOOL = "apply_session_cleanup";
@@ -19,7 +19,7 @@ const parameters = Type.Object({
 
 const DISCOVER = `Prepare cleanup from this conversation only. The cleanup tool is the only tool available for this turn and will check the targets. Exclude resources that the conversation already shows were removed.
 
-- List only local branches and linked worktrees used for this session's task. Cite the evidence from this session for each repository group. A branch or worktree appearing in a repository listing is not evidence. Never use a repo-wide sweep or global worktree prune. Do not touch the primary checkout or the worktree containing this session's working directory.
+- List only local branches and linked worktrees used for this session's task. Cite the evidence from this session for each repository group. A branch or worktree appearing in a repository listing is not evidence. Never use a repo-wide sweep or global worktree prune. Include the linked worktree and branch this session is running in when they belong to the finished task: the tool removes them after pi exits. Never list the primary checkout as a worktree; list its branch instead and the tool will switch it to the default branch after pi exits.
 - List only Jira issues this session was asked to complete or created for work now finished. Exclude tickets merely mentioned, linked epics and other people's work. Use the site's full HTTPS issue URL and cite how the issue relates to this session.
 - Put unfinished work, unsafe targets and unresolved scope in blockers rather than guessing. If nothing was associated with this work, use empty arrays.
 
@@ -28,6 +28,7 @@ Call apply_session_cleanup once with the result. The tool will check the plan, a
 export default function (pi: ExtensionAPI) {
     let armedSession: string | undefined;
     let cleanupCall: string | undefined;
+    let afterExit: Removal[] = [];
     const disarm = () => {
         armedSession = undefined;
         cleanupCall = undefined;
@@ -53,31 +54,34 @@ export default function (pi: ExtensionAPI) {
             try {
                 if (blockers.length) throw new Error(blockers.join("\n"));
                 const sessionFile = ctx.sessionManager.getSessionFile();
-                const protectedPaths = await Promise.all([ctx.cwd, process.cwd(), ...(sessionFile ? [sessionFile] : [])].map((path) => realpath(path)));
-                const plan: { label: string; run: () => Promise<void>; evidence: string }[] = [];
+                const protectedPaths = sessionFile ? [await realpath(sessionFile)] : [];
+                const activePaths = await Promise.all([ctx.cwd, process.cwd()].map((path) => realpath(path)));
+                const plan: (Removal & { evidence: string })[] = [];
                 for (const group of repositories) {
-                    for (const step of await planGit(pi.exec.bind(pi), group, protectedPaths)) plan.push({ ...step, evidence: group.evidence });
+                    for (const step of await planGit(pi.exec.bind(pi), group, protectedPaths, activePaths)) plan.push({ ...step, evidence: group.evidence });
                 }
                 for (const issue of new Map(issues.map((entry) => [entry.url, entry])).values()) {
                     const step = await planJira((name, args) => ctx.executeTool(name, args, { signal }), issue.url);
-                    if (step) plan.push({ ...step, evidence: issue.evidence });
+                    if (step) plan.push({ ...step, deferred: false, evidence: issue.evidence });
                 }
                 const preview = plan.length
-                    ? plan.map(({ label, evidence }) => `${label}\n  Session link: ${evidence}`).join("\n")
+                    ? plan.map(({ label, deferred, evidence }) => `${label}${deferred ? " (after pi exits)" : ""}\n  Session link: ${evidence}`).join("\n")
                     : "No resources need cleanup. Close this session?";
                 signal?.throwIfAborted();
                 const proceed = "Clean up and close";
                 if (await ctx.ui.select(`Clean up this session?\n\n${preview}`, ["Cancel", proceed], { signal }) !== proceed) {
                     return result("Cleanup cancelled. No changes made.");
                 }
-                for (const step of plan) {
+                for (const step of plan.filter(({ deferred }) => !deferred)) {
                     signal?.throwIfAborted();
                     await step.run();
                     completed.push(step.label);
                 }
                 signal?.throwIfAborted();
+                afterExit = plan.filter(({ deferred }) => deferred);
                 ctx.shutdown();
-                return result(completed.length ? `Cleanup complete:\n${completed.join("\n")}` : "No resources need cleanup.", false, true);
+                const pending = afterExit.length ? `\nAfter pi exits:\n${afterExit.map(({ label }) => label).join("\n")}` : "";
+                return result(completed.length || pending ? `Cleanup complete:\n${completed.join("\n")}${pending}` : "No resources need cleanup.", false, true);
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error);
                 const progress = completed.length ? `\nCompleted before stopping:\n${completed.join("\n")}` : "";
@@ -86,6 +90,24 @@ export default function (pi: ExtensionAPI) {
         },
     });
 
+    // Runs once pi has stopped using the session's checkout; the TUI is gone, so report on stderr at exit.
+    pi.on("session_shutdown", async (event) => {
+        const steps = afterExit;
+        afterExit = [];
+        if (event.reason !== "quit" || !steps.length) return;
+        const lines: string[] = [];
+        for (const step of steps) {
+            try {
+                await step.run();
+                lines.push(`Done: ${step.label}`);
+            } catch (error) {
+                lines.push(`Failed: ${step.label}\n  ${error instanceof Error ? error.message : String(error)}`);
+                lines.push(...steps.slice(steps.indexOf(step) + 1).map(({ label }) => `Skipped: ${label}`));
+                break;
+            }
+        }
+        process.once("exit", () => process.stderr.write(`Session cleanup:\n${lines.join("\n")}\n`));
+    });
     pi.on("session_start", disarm);
     pi.on("agent_settled", disarm);
     pi.on("tool_call", (event) => {
