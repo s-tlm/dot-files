@@ -90,7 +90,35 @@ the ticket's story points. If it falls outside, revisit one of them:
   changes; other known ids: To Do `11`, In Progress `21`, Review `3`,
   Blocked `2`).
 - Tickets for already-finished work: create, then transition to Done.
+- After every move to Done, log the time spent (see the next section).
 - Done tickets remain editable (fields can still be updated).
+
+## Time spent
+
+When you close a ticket, log the working time it spent in In Progress
+as a worklog. Only Monday to Friday, 09:00 to 17:00 Sydney time counts,
+so a work day is 8h. Time in Review, Blocked, or any other status
+doesn't count.
+
+1. Read every status change with `executeRead({ name:
+   "listJiraIssueChangelogs", cloudId, inputs: { issueIdOrKey } })`,
+   paging from `startAt: 0`. Keep each `status` item as
+   `{"at": <entry created>, "to": <item toString>}`, oldest first.
+2. Pipe that JSON array into
+   `uv run ~/.agents/skills/jira/in_progress_time.py`. It prints
+   `timeSpent` (Jira duration), `seconds`, and `started` (the first
+   move into In Progress).
+3. Check for existing worklogs with `executeRead({ name:
+   "listJiraIssueWorklogs", cloudId, inputs: { issueIdOrKey } })`. If
+   there are any, show them and ask before logging, so time isn't
+   counted twice.
+4. If `seconds` is `0` (the ticket never went In Progress, or only
+   outside working hours), ask the user how long it took.
+5. Log it with `executeWrite({ name: "addOrEditJiraIssueWorklog",
+   cloudId, inputs: { issueIdOrKey, timeSpent, started, comment:
+   "Working time in In Progress." } })`.
+6. Confirm `timetracking.timeSpent` with `searchJiraIssuesUsingJql`
+   (`fields: ["timetracking"]`, `view: "full"`).
 
 ## Gotchas
 
