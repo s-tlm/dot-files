@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.11"
 # ///
-"""Work out the working time a Jira ticket spent in In Progress.
+"""Work out the working time a Jira ticket spent in In Progress or Review.
 
 Reads the ticket's status changes from stdin as a JSON array, oldest first:
 
@@ -19,18 +19,18 @@ import sys
 from datetime import datetime, time, timedelta, tzinfo
 from zoneinfo import ZoneInfo
 
-STATUS = "In Progress"
+ACTIVE = {"In Progress", "Review"}
 DAY_START, DAY_END = time(9), time(17)
 
 
-def in_progress_intervals(changes: list[dict], end: datetime) -> list[tuple[datetime, datetime]]:
-    """Pair each move into In Progress with the next move out of it."""
+def active_intervals(changes: list[dict], end: datetime) -> list[tuple[datetime, datetime]]:
+    """Pair each move into an active status with the next move to an inactive one."""
     intervals, start = [], None
     for change in changes:
         at = datetime.fromisoformat(change["at"])
-        if change["to"] == STATUS and start is None:
+        if change["to"] in ACTIVE and start is None:
             start = at
-        elif change["to"] != STATUS and start is not None:
+        elif change["to"] not in ACTIVE and start is not None:
             intervals.append((start, at))
             start = None
     if start is not None:
@@ -63,7 +63,7 @@ def jira_duration(seconds: int) -> str:
 
 
 def summarise(changes: list[dict], end: datetime, tz: tzinfo) -> dict:
-    intervals = in_progress_intervals(changes, end)
+    intervals = active_intervals(changes, end)
     seconds = sum(working_seconds(low, high, tz) for low, high in intervals)
     return {
         "timeSpent": jira_duration(seconds),
@@ -75,21 +75,23 @@ def summarise(changes: list[dict], end: datetime, tz: tzinfo) -> dict:
 def self_test() -> None:
     tz, now = ZoneInfo("Australia/Sydney"), datetime.now(ZoneInfo("UTC"))
     # Thu 09:39 to Mon 09:53: 7h 21m + 8h + 53m.
-    one_spell = [{"at": "2026-12-03T09:39+1100", "to": STATUS}, {"at": "2026-12-07T09:53+1100", "to": "Done"}]
+    one_spell = [{"at": "2026-12-03T09:39+1100", "to": "In Progress"}, {"at": "2026-12-07T09:53+1100", "to": "Done"}]
     assert summarise(one_spell, now, tz)["timeSpent"] == "2d 14m"
-    # Review time doesn't count: 1h on Thu, then 2h on Fri.
-    with_review = [
-        {"at": "2026-12-03T15:00+1100", "to": STATUS},
-        {"at": "2026-12-03T16:00+1100", "to": "Review"},
-        {"at": "2026-12-04T09:00+1100", "to": STATUS},
+    # Review counts and Blocked doesn't: 1h on Thu, then 2h on Fri, ending in Review.
+    with_blocked = [
+        {"at": "2026-12-03T15:00+1100", "to": "In Progress"},
+        {"at": "2026-12-03T16:00+1100", "to": "Blocked"},
+        {"at": "2026-12-04T09:00+1100", "to": "Review"},
+        {"at": "2026-12-04T10:00+1100", "to": "In Progress"},
+        {"at": "2026-12-04T10:30+1100", "to": "Review"},
         {"at": "2026-12-04T11:00+1100", "to": "Done"},
     ]
-    assert summarise(with_review, now, tz)["timeSpent"] == "3h"
+    assert summarise(with_blocked, now, tz)["timeSpent"] == "3h"
     # Overnight counts 16:00 to 17:00 and 09:00 to 10:00 only.
-    overnight = [{"at": "2026-12-03T16:00+1100", "to": STATUS}, {"at": "2026-12-04T10:00+1100", "to": "Done"}]
+    overnight = [{"at": "2026-12-03T16:00+1100", "to": "Review"}, {"at": "2026-12-04T10:00+1100", "to": "Done"}]
     assert summarise(overnight, now, tz)["timeSpent"] == "2h"
-    # A weekend-only spell and a ticket that never went In Progress log nothing.
-    weekend = [{"at": "2026-12-05T10:00+1100", "to": STATUS}, {"at": "2026-12-06T12:00+1100", "to": "Done"}]
+    # A weekend-only spell and a ticket that was never active log nothing.
+    weekend = [{"at": "2026-12-05T10:00+1100", "to": "In Progress"}, {"at": "2026-12-06T12:00+1100", "to": "Done"}]
     assert summarise(weekend, now, tz)["seconds"] == 0
     assert summarise([{"at": "2026-12-03T09:00+1100", "to": "Done"}], now, tz)["started"] is None
     print("self-test passed")
@@ -98,7 +100,7 @@ def self_test() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--tz", default="Australia/Sydney", help="time zone for working hours")
-    parser.add_argument("--end", help="ISO time that closes an open In Progress spell (default: now)")
+    parser.add_argument("--end", help="ISO time that closes an open active spell (default: now)")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
