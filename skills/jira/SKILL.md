@@ -95,29 +95,18 @@ the ticket's story points. If it falls outside, revisit one of them:
 
 ## Time spent
 
-When you close a ticket, log the working time it spent in In Progress
-or Review as a worklog. Only Monday to Friday, 09:00 to 17:00 Sydney
-time counts, so a work day is 8h. Time in Blocked, To Do, or any other
-status doesn't count.
+The user tracks actual effort by hand. Don't work it out from status
+history or session logs, because neither is accurate.
 
-1. Read every status change with `executeRead({ name:
-   "listJiraIssueChangelogs", cloudId, inputs: { issueIdOrKey } })`,
-   paging from `startAt: 0`. Keep each `status` item as
-   `{"at": <entry created>, "to": <item toString>}`, oldest first.
-2. Pipe that JSON array into
-   `uv run ~/.agents/skills/jira/work_time.py`. It prints
-   `timeSpent` (Jira duration), `seconds`, and `started` (the first
-   move into In Progress or Review).
-3. Check for existing worklogs with `executeRead({ name:
-   "listJiraIssueWorklogs", cloudId, inputs: { issueIdOrKey } })`. If
-   there are any, show them and ask before logging, so time isn't
-   counted twice.
-4. If `seconds` is `0` (the ticket never went In Progress or Review,
-   or only outside working hours), ask the user how long it took.
-5. Log it with `executeWrite({ name: "addOrEditJiraIssueWorklog",
-   cloudId, inputs: { issueIdOrKey, timeSpent, started, comment:
-   "Working time in In Progress and Review." } })`.
-6. Confirm `timetracking.timeSpent` with `searchJiraIssuesUsingJql`
+1. When you close a ticket, show any existing worklogs from
+   `executeRead({ name: "listJiraIssueWorklogs", cloudId, inputs:
+   { issueIdOrKey } })`, then ask the user how long the ticket took.
+   Effort covers design, meetings, code, and agent sessions.
+2. If the user gives a time, log it with `executeWrite({ name:
+   "addOrEditJiraIssueWorklog", cloudId, inputs: { issueIdOrKey,
+   timeSpent } })`, in Jira duration format. If they skip, log
+   nothing.
+3. Confirm `timetracking.timeSpent` with `searchJiraIssuesUsingJql`
    (`fields: ["timetracking"]`, `view: "full"`).
 
 ## Gotchas
