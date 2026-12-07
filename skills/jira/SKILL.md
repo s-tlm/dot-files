@@ -25,7 +25,7 @@ otherwise.
 | Team (platform) | `customfield_10001` | `"09240176-88b5-4f2e-bc79-111f9d927109"` (Data Engineering) |
 | Data Team (select) | `customfield_15032` | `{"id": "41540"}` (Data Engineering) |
 | Sprint | `customfield_10020` | numeric id of the active DE sprint (see below) |
-| Story Points | `customfield_10045` | number, uses the Fibonacci scale. NEVER use `customfield_10016` (inactive twin) |
+| Story Points | `customfield_10045` | number, Fibonacci estimate, replaced by actual days on close (see Story Points). NEVER use `customfield_10016` (inactive twin) |
 | Epic | `parent` | `{"key": "<EPIC>"}` |
 
 Pass these via `additional_fields` on create, or `fields` on edit.
@@ -63,7 +63,22 @@ record completed work, open with "Completed." and include a
 ## Story Points
 
 All tasks should have an explicit story point estimate. If the user
-gives one, use it. Otherwise estimate one. Story points use the Fibonacci scale.
+gives one, use it. Otherwise estimate one. Estimates use the Fibonacci scale.
+
+After you close a ticket, replace the estimate with the actual time
+taken in days:
+
+1. Find the start time: the `created` timestamp of the first
+   changelog entry whose `status` item has `toString: "In Progress"`.
+   Read it with `executeRead({ name: "listJiraIssueChangelogs",
+   cloudId, inputs: { issueIdOrKey } })`, paging from `startAt: 0`.
+   If the ticket never went In Progress (for example, a ticket for
+   already-finished work), ask the user when the work started.
+2. Find the end time: the ticket's `resolutiondate`.
+3. Work out elapsed calendar days: (end - start) in hours / 24,
+   rounded to one decimal place, minimum `0.1`. Half a day is `0.5`.
+4. Set `customfield_10045` to that number with `editJiraIssue`,
+   then confirm it with `getJiraIssue`.
 
 ## Status transitions
 
@@ -72,6 +87,8 @@ gives one, use it. Otherwise estimate one. Story points use the Fibonacci scale.
   changes; other known ids: To Do `11`, In Progress `21`, Review `3`,
   Blocked `2`).
 - Tickets for already-finished work: create, then transition to Done.
+- After every move to Done, update Story Points to the actual days
+  taken (see Story Points).
 - Done tickets remain editable (fields can still be updated).
 
 ## Gotchas
