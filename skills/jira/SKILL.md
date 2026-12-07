@@ -27,8 +27,13 @@ otherwise.
 | Sprint | `customfield_10020` | numeric id of the active DE sprint (see below) |
 | Story Points | `customfield_10045` | number, uses the Fibonacci scale. NEVER use `customfield_10016` (inactive twin) |
 | Epic | `parent` | `{"key": "<EPIC>"}` |
+| Original estimate | `timetracking` | `{"originalEstimate": "4h"}`, matched to Story Points (see below). Edit only |
 
-Pass these via `additional_fields` on create, or `fields` on edit.
+On create, pass these as `fields: [{"id": "<field id>", "value": <value>}]`.
+If the tool schema still shows `additional_fields`, pass an object keyed
+by field ID there instead. On edit, pass an object keyed by field ID in
+`fields`. The create screen has no `timetracking` field, so always set
+the original estimate with `editJiraIssue` after you create the ticket.
 
 ## Procedure
 
@@ -43,12 +48,16 @@ Pass these via `additional_fields` on create, or `fields` on edit.
    `Data Platform Sprint` with `state: active`. Add to the sprint by default;
    skip only if the user says backlog.
 3. **Create** with `createJiraIssue` (`contentFormat: markdown`),
-   setting summary, description, assignee, and all custom fields in
-   one call.
-4. **Verify**: `getJiraIssue` with the custom field IDs afterwards -
-   create screens can silently drop fields. Re-apply any that are
-   missing with `editJiraIssue`.
-5. **Report** the ticket key and browse URL
+   setting summary, description, assignee, and all custom fields
+   except the original estimate in one call.
+4. **Estimate**: set the original estimate with `editJiraIssue`
+   (`fields: {"timetracking": {"originalEstimate": "<duration>"}}`).
+5. **Verify**: `getJiraIssue` with the custom field IDs afterwards -
+   create screens can silently drop fields. `getJiraIssue` doesn't
+   return `timetracking`, so read it with `searchJiraIssuesUsingJql`
+   (`jql: "key = <KEY>"`, `fields: ["timetracking"]`, `view: "full"`).
+   Re-apply any that are missing with `editJiraIssue`.
+6. **Report** the ticket key and browse URL
    (`https://easygo-group.atlassian.net/browse/<KEY>`).
 
 ## Description style
@@ -63,7 +72,22 @@ record completed work, open with "Completed." and include a
 ## Story Points
 
 All tasks should have an explicit story point estimate. If the user
-gives one, use it. Otherwise estimate one. Story points use the Fibonacci scale.
+gives one, use it. Otherwise estimate one. Story points use the Fibonacci scale
+and measure relative effort, not time.
+
+Also set an original estimate: how long you expect the ticket to
+take. Use Jira duration format (`30m`, `2h`, `1d 4h`, `1w`). This site
+counts 1d as 8h and 1w as 5d. Keep the estimate inside the band for
+the ticket's story points. If it falls outside, revisit one of them:
+
+| Story Points | Original estimate |
+|---|---|
+| 1 | up to 4h |
+| 2 | over 4h, up to 1d |
+| 3 | over 1d, up to 2d |
+| 5 | over 2d, up to 1w |
+| 8 | over 1w, up to 2w |
+| 13 | over 2w. Suggest splitting the ticket |
 
 ## Status transitions
 
@@ -72,7 +96,24 @@ gives one, use it. Otherwise estimate one. Story points use the Fibonacci scale.
   changes; other known ids: To Do `11`, In Progress `21`, Review `3`,
   Blocked `2`).
 - Tickets for already-finished work: create, then transition to Done.
+- After every move to Done, log the time spent (see the next section).
 - Done tickets remain editable (fields can still be updated).
+
+## Time spent
+
+The user tracks actual effort by hand. Don't work it out from status
+history or session logs, because neither is accurate.
+
+1. When you close a ticket, show any existing worklogs from
+   `executeRead({ name: "listJiraIssueWorklogs", cloudId, inputs:
+   { issueIdOrKey } })`, then ask the user how long the ticket took.
+   Effort covers design, meetings, code, and agent sessions.
+2. If the user gives a time, log it with `executeWrite({ name:
+   "addOrEditJiraIssueWorklog", cloudId, inputs: { issueIdOrKey,
+   timeSpent } })`, in Jira duration format. If they skip, log
+   nothing.
+3. Confirm `timetracking.timeSpent` with `searchJiraIssuesUsingJql`
+   (`fields: ["timetracking"]`, `view: "full"`).
 
 ## Gotchas
 
@@ -81,6 +122,7 @@ gives one, use it. Otherwise estimate one. Story points use the Fibonacci scale.
   or use `searchResultMode: "count"` when only a count is needed.
 - The `names` expansion on `getJiraIssue` maps customfield IDs to
   display names when a field ID is in doubt.
-- `additional_fields` values must be typed correctly: Sprint is a
+- Field values must be typed correctly: Sprint is a
   bare number, Story Points a bare number, Data Team an option object
-  `{"id": "41540"}`, platform Team a bare string id.
+  `{"id": "41540"}`, platform Team a bare string id, and
+  `timetracking` an object `{"originalEstimate": "<duration>"}`.
