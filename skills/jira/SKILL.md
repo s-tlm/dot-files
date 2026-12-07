@@ -27,9 +27,13 @@ otherwise.
 | Sprint | `customfield_10020` | numeric id of the active DE sprint (see below) |
 | Story Points | `customfield_10045` | number, uses the Fibonacci scale. NEVER use `customfield_10016` (inactive twin) |
 | Epic | `parent` | `{"key": "<EPIC>"}` |
-| Original estimate | `timetracking` | `{"originalEstimate": "4h"}`, matched to Story Points (see below) |
+| Original estimate | `timetracking` | `{"originalEstimate": "4h"}`, matched to Story Points (see below). Edit only |
 
-Pass these via `additional_fields` on create, or `fields` on edit.
+On create, pass these as `fields: [{"id": "<field id>", "value": <value>}]`.
+If the tool schema still shows `additional_fields`, pass an object keyed
+by field ID there instead. On edit, pass an object keyed by field ID in
+`fields`. The create screen has no `timetracking` field, so always set
+the original estimate with `editJiraIssue` after you create the ticket.
 
 ## Procedure
 
@@ -44,14 +48,16 @@ Pass these via `additional_fields` on create, or `fields` on edit.
    `Data Platform Sprint` with `state: active`. Add to the sprint by default;
    skip only if the user says backlog.
 3. **Create** with `createJiraIssue` (`contentFormat: markdown`),
-   setting summary, description, assignee, original estimate, and all
-   custom fields in one call.
-4. **Verify**: `getJiraIssue` with the custom field IDs afterwards -
+   setting summary, description, assignee, and all custom fields
+   except the original estimate in one call.
+4. **Estimate**: set the original estimate with `editJiraIssue`
+   (`fields: {"timetracking": {"originalEstimate": "<duration>"}}`).
+5. **Verify**: `getJiraIssue` with the custom field IDs afterwards -
    create screens can silently drop fields. `getJiraIssue` doesn't
    return `timetracking`, so read it with `searchJiraIssuesUsingJql`
    (`jql: "key = <KEY>"`, `fields: ["timetracking"]`, `view: "full"`).
    Re-apply any that are missing with `editJiraIssue`.
-5. **Report** the ticket key and browse URL
+6. **Report** the ticket key and browse URL
    (`https://easygo-group.atlassian.net/browse/<KEY>`).
 
 ## Description style
@@ -116,7 +122,7 @@ history or session logs, because neither is accurate.
   or use `searchResultMode: "count"` when only a count is needed.
 - The `names` expansion on `getJiraIssue` maps customfield IDs to
   display names when a field ID is in doubt.
-- `additional_fields` values must be typed correctly: Sprint is a
+- Field values must be typed correctly: Sprint is a
   bare number, Story Points a bare number, Data Team an option object
   `{"id": "41540"}`, platform Team a bare string id, and
   `timetracking` an object `{"originalEstimate": "<duration>"}`.
