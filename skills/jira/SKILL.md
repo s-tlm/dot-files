@@ -27,6 +27,7 @@ otherwise.
 | Sprint | `customfield_10020` | numeric id of the active DE sprint (see below) |
 | Story Points | `customfield_10045` | number, uses the Fibonacci scale. NEVER use `customfield_10016` (inactive twin) |
 | Epic | `parent` | `{"key": "<EPIC>"}` |
+| Original estimate | `timetracking` | `{"originalEstimate": "4h"}`, matched to Story Points (see below) |
 
 Pass these via `additional_fields` on create, or `fields` on edit.
 
@@ -43,11 +44,13 @@ Pass these via `additional_fields` on create, or `fields` on edit.
    `Data Platform Sprint` with `state: active`. Add to the sprint by default;
    skip only if the user says backlog.
 3. **Create** with `createJiraIssue` (`contentFormat: markdown`),
-   setting summary, description, assignee, and all custom fields in
-   one call.
+   setting summary, description, assignee, original estimate, and all
+   custom fields in one call.
 4. **Verify**: `getJiraIssue` with the custom field IDs afterwards -
-   create screens can silently drop fields. Re-apply any that are
-   missing with `editJiraIssue`.
+   create screens can silently drop fields. `getJiraIssue` doesn't
+   return `timetracking`, so read it with `searchJiraIssuesUsingJql`
+   (`jql: "key = <KEY>"`, `fields: ["timetracking"]`, `view: "full"`).
+   Re-apply any that are missing with `editJiraIssue`.
 5. **Report** the ticket key and browse URL
    (`https://easygo-group.atlassian.net/browse/<KEY>`).
 
@@ -63,7 +66,22 @@ record completed work, open with "Completed." and include a
 ## Story Points
 
 All tasks should have an explicit story point estimate. If the user
-gives one, use it. Otherwise estimate one. Story points use the Fibonacci scale.
+gives one, use it. Otherwise estimate one. Story points use the Fibonacci scale
+and measure relative effort, not time.
+
+Also set an original estimate: how long you expect the ticket to
+take. Use Jira duration format (`30m`, `2h`, `1d 4h`, `1w`). This site
+counts 1d as 8h and 1w as 5d. Keep the estimate inside the band for
+the ticket's story points. If it falls outside, revisit one of them:
+
+| Story Points | Original estimate |
+|---|---|
+| 1 | up to 4h |
+| 2 | over 4h, up to 1d |
+| 3 | over 1d, up to 2d |
+| 5 | over 2d, up to 1w |
+| 8 | over 1w, up to 2w |
+| 13 | over 2w. Suggest splitting the ticket |
 
 ## Status transitions
 
@@ -83,4 +101,5 @@ gives one, use it. Otherwise estimate one. Story points use the Fibonacci scale.
   display names when a field ID is in doubt.
 - `additional_fields` values must be typed correctly: Sprint is a
   bare number, Story Points a bare number, Data Team an option object
-  `{"id": "41540"}`, platform Team a bare string id.
+  `{"id": "41540"}`, platform Team a bare string id, and
+  `timetracking` an object `{"originalEstimate": "<duration>"}`.
