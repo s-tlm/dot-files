@@ -97,6 +97,9 @@ so it is reachable through the `~/.config/nvim` symlink.
 
 ## Git Interactions
 
+Commit and push directly to `master`. Don't open pull requests for this
+repository.
+
 When working with Git, never mention any AI assistant, agent, model or harness in Git content, including:
 - Commit messages
 - Pull request titles and descriptions
