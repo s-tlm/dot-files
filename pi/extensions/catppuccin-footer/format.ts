@@ -253,33 +253,31 @@ function location(state: FooterState, width: number, painter: Painter): string {
         parts.push(directory());
     }
 
-    if (branch && !state.watching) parts.push(branch + prLabel);
+    // While watching, the eyes follow the branch, or the folder when there is no branch.
+    const target = state.watching ? branch || directory() : branch;
 
+    let subpath = "";
     if (state.repo) {
-        const subpath = relative(state.repo.root, state.cwd);
-        if (subpath && subpath !== ".." && !subpath.startsWith(`..${sep}`) && !isAbsolute(subpath)) {
-            parts.push(painter.paint("subtext0", subpath));
+        const path = relative(state.repo.root, state.cwd);
+        if (path && path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path)) {
+            subpath = painter.paint("subtext0", path);
         }
     }
 
-    const left = parts.join("  ");
     const session = state.sessionName ? painter.paint("lavender", `${ICONS.session} ${sanitiseStatus(state.sessionName)}`) : "";
-    if (!state.watching) return align(left, session ? [session] : [], width, painter);
+    const join = (items: string[]) => items.filter(Boolean).join("  ");
+    if (!state.watching) return align(join([...parts, target && target + prLabel, subpath]), session ? [session] : [], width, painter);
 
     const eye = "👀";
     const eyeWidth = painter.width(eye);
-    if (width < eyeWidth) return painter.truncate(left, width, "");
-    const label = branch || directory();
-    const target = painter.truncate(label, Math.max(0, width - eyeWidth - 1), "…");
-    const watch = target ? `${target} ${eye}` : eye;
-    const options = [
-        session && prLabel ? `${session}  ${watch}${prLabel}` : "",
-        session ? `${session}  ${watch}` : "",
-        prLabel ? watch + prLabel : "",
-        watch,
-    ].filter(Boolean);
-    const clippedLeft = painter.truncate(left, Math.max(0, width - painter.width(watch) - MIN_GAP), "…");
-    return align(clippedLeft, options, width, painter);
+    const full = join([...parts, `${target}${prLabel} ${eye}`, subpath]);
+    if (painter.width(full) <= width) return align(full, session ? [session] : [], width, painter);
+
+    // Too narrow: drop the PR and subpath, and clip the rest so the eyes stay visible.
+    const head = join([...parts, target]);
+    if (width < eyeWidth) return painter.truncate(head, width, "");
+    const clipped = painter.truncate(head, Math.max(0, width - eyeWidth - 1), "…");
+    return clipped ? `${clipped} ${eye}` : eye;
 }
 
 function metrics(state: FooterState, painter: Painter): string {

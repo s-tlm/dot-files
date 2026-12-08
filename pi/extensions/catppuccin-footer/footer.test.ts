@@ -215,17 +215,22 @@ describe("renderFooter location line", () => {
         assert.equal(location.trimEnd(), `${ICONS.folder} /srv/app  ${ICONS.branch} main`);
     });
 
-    test("right-aligns the branch and eyes while a workflow is watched", () => {
+    test("puts the eyes after the branch beside the repository while a workflow is watched", () => {
         const [location] = renderFooter(state({ watching: true, sessionName: "work" }), 60, recordingPainter());
-        assert.ok(location.startsWith(`${ICONS.repo} pi`));
-        assert.ok(location.endsWith(`${ICONS.session} work  ${ICONS.branch} main 👀`));
+        assert.ok(location.startsWith(`${ICONS.repo} pi  ${ICONS.branch} main 👀`));
+        assert.ok(location.endsWith(`${ICONS.session} work`));
         assert.equal([...location].length, 60);
     });
 
-    test("puts the eyes beside the right-aligned directory without a branch", () => {
+    test("puts the eyes after the PR and the subpath last while watched", () => {
+        const pr = { number: 7, url: "https://github.com/o/r/pull/7", status: "ready" as const };
+        const [location] = renderFooter(state({ watching: true, pullRequest: pr, cwd: "/home/sam/code/pi/models" }), 100, recordingPainter());
+        assert.ok(location.startsWith(`${ICONS.repo} pi  ${ICONS.branch} main [#7](https://github.com/o/r/pull/7) 👀  models`));
+    });
+
+    test("puts the eyes beside the directory without a branch", () => {
         const [location] = renderFooter(state({ watching: true, repo: undefined, branch: null, cwd: "/home/sam/notes" }), 60, recordingPainter());
-        assert.ok(location.endsWith(`${ICONS.folder} ~/notes 👀`));
-        assert.equal([...location].length, 60);
+        assert.equal(location.trimEnd(), `${ICONS.folder} ~/notes 👀`);
     });
 
     test("keeps the eyes visible in a narrow footer", () => {
