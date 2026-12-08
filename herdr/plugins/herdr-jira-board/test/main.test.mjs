@@ -16,12 +16,26 @@ for (const scenario of [
   { name: 'open captures the origin before opening without reading credentials', command: 'open', answers: [], writes: [] },
   { name: 'auth validates credentials and metadata without OAuth or fzf', command: 'auth', answers: [], writes: [] },
   { name: 'check reads the snapshot without opening the browser', command: 'check', answers: [], writes: [] },
-  { name: 'missing credentials fail without OAuth, browser or network setup', command: 'auth', fail: 'credentials', answers: [], writes: [], expectedError: true },
+  { name: 'missing credentials fail without OAuth, browser or network setup', command: 'auth', fail: 'credentials', answers: [], writes: [], expectedError: /Missing configuration/ },
   { name: 'cancelled comment retains its draft without writing', action: 'e', answers: ['comment', 'cancel'], writes: [] },
-  { name: 'uncertain comment retains its draft without retrying', action: 'e', answers: ['comment', 'submit'], fail: 'comment', writes: ['comment'] },
+  { name: 'uncertain comment retains its draft without retrying and reports at exit', action: 'e', answers: ['comment', 'submit'], fail: 'comment', writes: ['comment'],
+    expectedError: /DATA-1: comment may not have applied, and the board couldn't check\. Check Jira before repeating it\. Write outcome is uncertain\. Check Jira\. Your draft is retained/ },
   { name: 'cancelled status does not transition', action: 'e', answers: ['status', '21', 'cancel'], writes: [] },
   { name: 'cancelled points do not update', action: 'e', answers: ['ticket', '3', 'cancel'], writes: [] },
-  { name: 'refresh failure preserves the accepted write outcome', action: 'e', answers: ['status', '21', 'submit'], fail: 'refresh', writes: ['transition'] },
+  { name: 'read-back failure keeps the accepted status and reports it at exit', action: 'e', answers: ['status', '21', 'submit'], fail: 'readback', writes: ['transition'],
+    expectedError: /DATA-1: status change was accepted, but the board couldn't read it back\. Check Jira before repeating it\./ },
+  { name: 'a confirmed status shows at once and settles in the open board', action: 'e', answers: ['status', '21', 'submit'], live: true, writes: ['transition'] },
+  { name: 'a confirmed comment deletes its draft only after Jira accepts it', action: 'e', answers: ['comment', 'submit'], live: true, writes: ['comment'] },
+  { name: 'a rejected comment retains its draft and reports at exit', action: 'e', answers: ['comment', 'submit'], fail: 'commentRejected', writes: ['comment'],
+    expectedError: /DATA-1: comment failed\. Jira HTTP 403: Access denied\. Your draft is retained/ },
+  { name: 'a rollback that lands while the board is closing still shows on the next board', fail: 'points', closeDelay: 200, writes: ['points'],
+    queue: [browse('e'), choice('ticket'), choice('3'), choice('submit'), browse('a'), choice('all'), null],
+    savedView: { sort: 'created', previewHidden: false, assignee: 'all' } },
+  { name: 'a board failure still waits for pending writes and reports them', fail: 'points', writes: ['points'],
+    queue: [browse('e'), choice('ticket'), choice('3'), choice('submit'), 'THROW'], expectedError: /Board broke.*DATA-1: story points change failed/ },
+  { name: 'transitions load after pending writes finish', slowPoints: true, writes: ['points', 'transition'],
+    queue: [browse('e'), choice('ticket'), choice('3'), choice('submit'), browse('e'), choice('status'), choice('21'), choice('submit'), null] },
+  { name: 'a failed background refresh reports at exit', action: 'r', answers: [], fail: 'refresh', writes: [], expectedError: /Refresh failed\. Read failed/ },
   { name: 'cancelled edit menu writes nothing', action: 'e', answers: [], writes: [] },
   { name: 'confirmed points update through the edit menu', action: 'e', answers: ['ticket', '3', 'submit'], writes: ['points'] },
   { name: 'a saved view restores the preview, sort and assignee but not the query or selection', action: 'r', answers: [], writes: [],
@@ -35,7 +49,7 @@ for (const scenario of [
 ]) test(`controller: ${scenario.name}`, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'jira-controller-test-'));
   const log = join(dir, 'events.jsonl');
-  const settings = { ...scenario, queue: scenario.command ? [] : [browse(scenario.action), ...scenario.answers.map(choice), null] };
+  const settings = { ...scenario, queue: scenario.queue ?? (scenario.command ? [] : [browse(scenario.action), ...scenario.answers.map(choice), null]) };
   const common = `import {appendFileSync,readFileSync,writeFileSync,readdirSync,existsSync} from 'node:fs';
     import {join} from 'node:path';
     const config=JSON.parse(process.env.JIRA_TEST_SETTINGS);
@@ -48,13 +62,21 @@ for (const scenario of [
     };`;
   const modules = {
     'board.mjs': `${common}
-      export async function browse(issues,state){
-        const drafts=readdirSync(process.env.TMPDIR).filter(x=>x.startsWith('herdr-jira-board-')).flatMap(x=>{
-          const dir=join(process.env.TMPDIR,x);
-          return readdirSync(dir).filter(x=>x.endsWith('.draft')).map(x=>readFileSync(join(dir,x),'utf8'));
-        });
-        event('board',{issues,state,drafts});
+      const readDrafts=()=>readdirSync(process.env.TMPDIR).filter(x=>x.startsWith('herdr-jira-board-')).flatMap(x=>{
+        const dir=join(process.env.TMPDIR,x);
+        return readdirSync(dir).filter(x=>x.endsWith('.draft')).map(x=>readFileSync(join(dir,x),'utf8'));
+      });
+      export async function browse(issues,state,options={}){
+        event('board',{issues,state,drafts:readDrafts()});
         const answer=nextAnswer();
+        if(answer==='THROW')throw Error('Board broke');
+        // Stands in for pi-tui's close delay, when the view is already disposed.
+        if(config.closeDelay)await new Promise(resolve=>setTimeout(resolve,config.closeDelay));
+        // The final board stays open until the background write settles in place.
+        if(config.live&&answer==null)await new Promise(resolve=>{
+          options.onOpen?.({update(value){event('update',{...value,drafts:readDrafts()});if(!value.pending)resolve()}});
+          setTimeout(resolve,3000);
+        });
         if(answer==null)return null;
         const [query,action,line]=answer.trimEnd().split('\\n');
         return {query,action,selected:line?.split('\\t')[0],sort:'created'};
@@ -68,11 +90,12 @@ for (const scenario of [
         snapshots=0;
         async snapshot(){if(this.snapshots++>0&&config.fail==='refresh')throw Error('Read failed');return {state:'Sprint',issues:[{key:'DATA-2',fields:{summary:'Other'}},{key:'DATA-1',fields:{summary:'Ticket'}}]}}
         async scope(){event('scope');return {sprint:{name:'Sprint'}}}
-        async transitions(){return [{id:'21',name:'Start',to:{name:'In Progress'}}]}
+        async transitions(){event('transitions');return [{id:'21',name:'Start',to:{name:'In Progress'}}]}
         async assertScope(key){event('scope',key);if(config.fail==='scope')throw Error('Ticket left the active scope')}
-        async transition(){event('transition')}
-        async points(){event('points')}
-        async comment(){event('comment');if(config.fail==='comment')throw Error('Write outcome is uncertain. Check Jira.')}
+        async transition(key,transition){event('transition',transition.id)}
+        async issue(key){event('issue',key);if(config.fail==='readback')throw Error('Read failed');return {key,fields:{summary:'Ticket',status:{name:'In Progress'}}}}
+        async points(){if(config.slowPoints)await new Promise(resolve=>setTimeout(resolve,200));event('points');if(config.fail==='points')throw Error('Jira HTTP 400: Request rejected.')}
+        async comment(){event('comment');if(config.fail==='comment')throw Object.assign(Error('Write outcome is uncertain. Check Jira.'),{uncertain:true});if(config.fail==='commentRejected')throw Error('Jira HTTP 403: Access denied.')}
       }`,
     'herdr.mjs': `${common}
       export const captureOrigin=(env=process.env)=>JSON.parse(env.HERDR_PLUGIN_CONTEXT_JSON);
@@ -125,11 +148,11 @@ for (const scenario of [
       HERDR_PLUGIN_CONTEXT_JSON: JSON.stringify(origin), JIRA_BOARD_ORIGIN_JSON: '',
       JIRA_TEST_LOG: log, JIRA_TEST_SETTINGS: JSON.stringify(settings),
     } }).then(value => {
-      assert.ok(!scenario.expectedError, 'The command should fail when credentials are missing');
+      assert.ok(!scenario.expectedError, 'The command should fail');
       return value;
     }, error => {
       if (!scenario.expectedError) throw error;
-      assert.match(error.stderr, /Missing configuration/);
+      assert.match(error.stderr, scenario.expectedError);
       return { stdout: '', stderr: error.stderr };
     });
     const events = (await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse);
@@ -153,9 +176,29 @@ for (const scenario of [
     assert.equal(lastBrowser.state.sort, 'created');
     assert.deepEqual(lastBrowser.issues.map(issue => issue.key), ['DATA-2', 'DATA-1']);
     assert.doesNotMatch(lastBrowser.state.header, /\/:search|a:assignee|Shift\+arrows/);
-    if (scenario.answers[0] === 'comment') assert.deepEqual(lastBrowser.drafts, ['First line\nSecond line\n']);
-    if (scenario.fail === 'comment') assert.ok(lastBrowser.state.alert.includes('outcome is uncertain'));
-    if (scenario.fail === 'refresh') assert.ok(lastBrowser.state.alert.includes('update accepted, but a follow-up failed. Check Jira before repeating.'));
+    if (scenario.answers?.[0] === 'comment') assert.deepEqual(lastBrowser.drafts, ['First line\nSecond line\n']);
+    if (scenario.closeDelay) {
+      const boards = events.filter(e => e.name === 'board').map(e => e.value);
+      assert.equal(boards.length, 3);
+      assert.equal(boards[1].issues.find(i => i.key === 'DATA-1').fields.points, 3, 'the change shows before Jira answers');
+      assert.equal(boards[2].issues.find(i => i.key === 'DATA-1').fields.points, undefined, 'the rejected change is rolled back');
+      assert.match(boards[2].state.alert, /DATA-1: story points change failed, so the board shows the previous value\. Jira HTTP 400/);
+    }
+    if (scenario.slowPoints) assert.ok(events.findIndex(e => e.name === 'points') < events.findIndex(e => e.name === 'transitions'));
+    if (scenario.live && scenario.answers?.[0] === 'comment') {
+      assert.deepEqual([lastBrowser.state.marks, lastBrowser.state.pending], [{ 'DATA-1': 'pending' }, 1]);
+      const settled = events.filter(e => e.name === 'update').at(-1).value;
+      assert.deepEqual([settled.marks, settled.pending, settled.drafts], [{}, 0, []]);
+      assert.match(settled.header, /DATA-1: comment confirmed\./);
+    } else if (scenario.live) {
+      assert.equal(lastBrowser.issues.find(i => i.key === 'DATA-1').fields.status.name, 'In Progress', 'the change shows before Jira answers');
+      assert.deepEqual([lastBrowser.state.marks, lastBrowser.state.pending], [{ 'DATA-1': 'pending' }, 1]);
+      assert.match(lastBrowser.state.header, /DATA-1: status change sent\./);
+      const settled = events.filter(e => e.name === 'update').at(-1).value;
+      assert.deepEqual([settled.marks, settled.pending, settled.alert], [{}, 0, '']);
+      assert.match(settled.header, /DATA-1: status change confirmed\./);
+      assert.deepEqual(events.filter(e => ['transition', 'issue'].includes(e.name)).map(e => [e.name, e.value]), [['transition', '21'], ['issue', 'DATA-1']]);
+    }
     if (scenario.fail === 'scope') assert.ok(lastBrowser.state.alert.includes('left the active scope'));
     if (scenario.fail === 'browser') assert.ok(lastBrowser.state.alert.includes('DATA-1: could not open the ticket in your browser.'));
     assert.deepEqual(events.filter(e => e.name === 'browser').map(e => e.value),

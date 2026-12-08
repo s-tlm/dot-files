@@ -9,6 +9,7 @@ import { Herdr, captureOrigin } from '../lib/herdr.mjs';
 import { POINTS, choose, confirm, editComment, assignees, filtered, run, safeText } from '../lib/browser.mjs';
 import { browse } from '../lib/board.mjs';
 import { loadView, saveView } from '../lib/view.mjs';
+import { Writes } from '../lib/writes.mjs';
 
 async function main() {
   const command = process.argv[2];
@@ -44,88 +45,135 @@ async function main() {
   try {
     const herdr = new Herdr();
     // The query and selection always start fresh; only the preview, sort and assignee filter persist.
-    let state = { assignee: 'all', query: '', selected: undefined, header: snapshot.state, me: jira.me.accountId, ...await loadView() };
+    let state = { assignee: 'all', query: '', selected: undefined, header: snapshot.state, notice: '', alert: '', me: jira.me.accountId, ...await loadView() };
     // Saves run one at a time so a later view never loses a race with an earlier one.
     const remember = () => { const view = { ...state }; saving = saving.then(() => saveView(view)); };
-    while (true) {
-      const issues = filtered(snapshot.issues, state.assignee);
-      state.header = `${safeText(state.header)}\n${issues.length} tickets · ${safeText(assignees(snapshot.issues, jira.me.accountId).find(([id]) => id === state.assignee)?.[1] ?? state.assignee)}`;
-      const action = await browse(issues, state, { onView: view => { Object.assign(state, view); remember(); } });
-      state.header = snapshot.state;
-      state.alert = '';
-      if (!action) break;
-      state = { ...state, ...action };
-      let writeAccepted = false;
-      try {
-        if (action.action === 'a') {
-          const selected = await choose('Assignee', assignees(snapshot.issues, jira.me.accountId));
-          if (selected) {
-            state.assignee = selected;
-            remember();
+    // `shown` is the alert text the board has displayed; anything added after it is still unseen.
+    let open = null, shown = '';
+    const alert = message => { state.alert = [state.alert, message].filter(Boolean).join('  '); };
+    const writes = new Writes(snapshot.issues, { onChange: (message, kind) => {
+      if (kind === 'notice') state.notice = message;
+      else if (message) alert(message);
+      show();
+    } });
+    const board = () => {
+      const all = writes.issues();
+      const issues = filtered(all, state.assignee);
+      const label = assignees(all, jira.me.accountId).find(([id]) => id === state.assignee)?.[1] ?? state.assignee;
+      return { issues, header: `${safeText(state.notice || state.header)}\n${issues.length} tickets · ${safeText(label)}`,
+        alert: state.alert, marks: writes.marks(), pending: writes.size };
+    };
+    const show = () => {
+      if (!open || open.closed) return;
+      const display = board();
+      open.update(display);
+      shown = display.alert;
+    };
+    // Keys with a comment in flight, so a second comment can't reuse the draft before the first is sent.
+    const sending = new Set();
+    let failure;
+    try {
+      while (true) {
+        const { issues, ...display } = board();
+        shown = display.alert;
+        const action = await browse(issues, { ...state, ...display }, {
+          onView: view => { Object.assign(state, view); remember(); }, onOpen: view => { open = view; },
+        });
+        open = null;
+        state.notice = '';
+        // Alerts only grow by appending, so keep the ones that arrived after the board last showed them.
+        state.alert = state.alert.startsWith(shown) ? state.alert.slice(shown.length).trim() : state.alert;
+        if (!action) break;
+        state = { ...state, ...action };
+        try {
+          if (action.action === 'a') {
+            const selected = await choose('Assignee', assignees(writes.issues(), jira.me.accountId));
+            if (selected) {
+              state.assignee = selected;
+              remember();
+            }
+            continue;
           }
-          continue;
-        }
-        if (action.action === 'r') {
-          process.stderr.write('Refreshing the board and active sprint...\n');
-          snapshot = await jira.snapshot();
-          state.header = snapshot.state;
-          continue;
-        }
-        const key = action.selected;
-        if (!key || !issues.some(i => i.key === key)) continue;
-        if (action.action === 'd') {
-          process.stderr.write(`${key}: checking scope and starting peon...\n`);
-          await jira.assertScope(key);
-          const dispatched = await herdr.dispatch(key, origin, {
-            cwd: origin.focused_pane_cwd, site: config.site, project: config.project,
-            title: issues.find(i => i.key === key)?.fields?.summary,
-          });
-          state.header = `${key}: peon started${dispatched?.branch ? ` in ${dispatched.branch} (Herdr worktree)` : ''}. Plan approval is still required.`;
-          continue;
-        }
-        if (action.action === 'o') {
-          // run() treats exit code 1 as an fzf cancel, but for open it means failure.
-          const { code } = await run('open', [`${config.site}/browse/${encodeURIComponent(key)}`]);
-          if (code !== 0) throw new Error(`${key}: could not open the ticket in your browser.`);
-          state.header = `${key}: opened in your browser.`;
-          continue;
-        }
-        // Every Jira edit starts from one menu, so navigation letters can't trigger a write.
-        const edit = action.action === 'e' ? await choose(`${key}: edit`, [['ticket', 'Ticket: story points'], ['comment', 'Comment'], ['status', 'Status']]) : null;
-        if (edit === 'status') {
-          process.stderr.write(`${key}: loading available transitions...\n`);
-          const transitions = await jira.transitions(key);
-          const selected = await choose(`${key}: choose a workflow transition`, transitions.map(t => [t.id, `${t.name} -> ${t.to?.name ?? t.name}`]));
-          if (selected && await confirm(`${key}: submit status change?`, transitions.find(t => t.id === selected)?.name ?? selected, dir)) {
-            process.stderr.write(`${key}: submitting status change...\n`);
-            await jira.transition(key, selected);
-            writeAccepted = true;
-            snapshot = await jira.snapshot();
-            state.header = `${key}: status updated.`;
+          if (action.action === 'r') {
+            state.notice = 'Refreshing the board and active sprint...';
+            writes.run(async () => {
+              try {
+                snapshot = await jira.snapshot();
+                state.header = snapshot.state;
+                state.notice = '';
+                writes.replace(snapshot.issues);
+              } catch (error) {
+                state.notice = '';
+                writes.onChange(`Refresh failed. ${safeText(error.message)}`);
+              }
+            });
+            continue;
           }
-        } else if (edit === 'ticket') {
-          const selected = await choose(`${key}: story points`, POINTS.map(p => [String(p), String(p)]));
-          if (selected !== null && await confirm(`${key}: submit story points?`, `${key}: story points -> ${selected}`, dir)) {
-            process.stderr.write(`${key}: updating and confirming story points...\n`);
-            await jira.points(key, Number(selected));
-            writeAccepted = true;
-            snapshot = await jira.snapshot();
-            state.header = `${key}: story points confirmed as ${selected}.`;
+          const key = action.selected;
+          const current = board().issues;
+          if (!key || !current.some(i => i.key === key)) continue;
+          if (action.action === 'd') {
+            process.stderr.write(`${key}: checking scope and starting peon...\n`);
+            await jira.assertScope(key);
+            const dispatched = await herdr.dispatch(key, origin, {
+              cwd: origin.focused_pane_cwd, site: config.site, project: config.project,
+              title: current.find(i => i.key === key)?.fields?.summary,
+            });
+            state.notice = `${key}: peon started${dispatched?.branch ? ` in ${dispatched.branch} (Herdr worktree)` : ''}. Plan approval is still required.`;
+            continue;
           }
-        } else if (edit === 'comment') {
-          const body = await editComment(key, dir);
-          if (await confirm(`${key}: submit comment?`, body, dir)) {
-            process.stderr.write(`${key}: submitting comment...\n`);
-            await jira.comment(key, body);
-            writeAccepted = true;
-            await rm(join(dir, `${key}.draft`), { force: true });
-            state.header = `${key}: comment added.`;
-          } else state.header = `${key}: comment cancelled. Draft retained until you close the browser.`;
+          if (action.action === 'o') {
+            // run() treats exit code 1 as an fzf cancel, but for open it means failure.
+            const { code } = await run('open', [`${config.site}/browse/${encodeURIComponent(key)}`]);
+            if (code !== 0) throw new Error(`${key}: could not open the ticket in your browser.`);
+            state.notice = `${key}: opened in your browser.`;
+            continue;
+          }
+          // Every Jira edit starts from one menu, so navigation letters can't trigger a write.
+          // Confirmed edits show at once and run in the background; see lib/writes.mjs for rollback.
+          const edit = action.action === 'e' ? await choose(`${key}: edit`, [['ticket', 'Ticket: story points'], ['comment', 'Comment'], ['status', 'Status']]) : null;
+          const read = () => jira.issue(key);
+          if (edit === 'status') {
+            process.stderr.write(`${key}: loading available transitions...\n`);
+            // Queued behind pending writes, so the list starts from the status Jira holds after them.
+            const transitions = await writes.run(() => jira.transitions(key));
+            const selected = await choose(`${key}: choose a workflow transition`, transitions.map(t => [t.id, `${t.name} -> ${t.to?.name ?? t.name}`]));
+            const transition = transitions.find(t => t.id === selected);
+            if (transition && await confirm(`${key}: submit status change?`, transition.name, dir)) {
+              writes.enqueue({ key, label: 'status change', patch: { status: transition.to ?? { name: transition.name } },
+                write: () => jira.transition(key, transition), read });
+              state.notice = `${key}: status change sent.`;
+            }
+          } else if (edit === 'ticket') {
+            const selected = await choose(`${key}: story points`, POINTS.map(p => [String(p), String(p)]));
+            if (selected !== null && await confirm(`${key}: submit story points?`, `${key}: story points -> ${selected}`, dir)) {
+              const points = Number(selected);
+              writes.enqueue({ key, label: 'story points change', patch: { points }, write: () => jira.points(key, points), read });
+              state.notice = `${key}: story points change sent.`;
+            }
+          } else if (edit === 'comment') {
+            if (sending.has(key)) throw new Error(`${key}: a comment is still sending. Try again when it finishes.`);
+            const body = await editComment(key, dir);
+            if (await confirm(`${key}: submit comment?`, body, dir)) {
+              sending.add(key);
+              writes.enqueue({ key, label: 'comment', write: () => jira.comment(key, body),
+                hint: 'Your draft is retained until you close the board.',
+                onSuccess: () => rm(join(dir, `${key}.draft`), { force: true }) }).finally(() => sending.delete(key));
+              state.notice = `${key}: comment sent.`;
+            } else state.notice = `${key}: comment cancelled. Draft retained until you close the browser.`;
+          }
+        } catch (error) {
+          alert(safeText(error.message));
         }
-      } catch (error) {
-        state.alert = `${writeAccepted ? `${state.selected}: update accepted, but a follow-up failed. Check Jira before repeating. ` : ''}${safeText(error.message)}`;
       }
+    } catch (error) {
+      failure = error;
     }
+    if (writes.size) process.stderr.write(`Waiting for ${writes.size} Jira update${writes.size === 1 ? '' : 's'} to finish...\n`);
+    await writes.idle();
+    // Results that arrive after the board closes, or after a board failure, have nowhere else to show.
+    const unseen = [failure && safeText(failure.message), state.alert].filter(Boolean).join('  ');
+    if (unseen) throw new Error(unseen);
   } finally {
     process.removeListener('SIGINT', signal);
     process.removeListener('SIGTERM', signal);

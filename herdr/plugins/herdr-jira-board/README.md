@@ -121,7 +121,7 @@ Use `/` to edit the query, including action letters. `Enter` or `Esc` returns to
 | `e` | Edit the ticket. Choose **Ticket** to set Fibonacci story points, including zero, **Comment** to write a multiline comment, or **Status** to choose an available workflow transition. |
 | `o` | Open the highlighted ticket in your default browser. |
 | `p` | Hide or show the preview. |
-| `r` | Reload the board filter, sprint and tickets. |
+| `r` | Reload the board filter, sprint and tickets in the background. The board stays open. |
 | `J` / `K` | Scroll the preview by a line. `Shift+Up` / `Shift+Down` also work, including while searching. |
 | `Alt+j` / `Alt+k` | Scroll the preview by a page. |
 | `q` / `Esc` in navigation | Close the browser. |
@@ -146,13 +146,23 @@ Dispatch records contain identifiers, branch names and delivery stages, not tick
 
 ## Update Jira
 
-Every edit starts from the `e` menu. Every write requires a submit/cancel confirmation showing the ticket and proposed change. The plugin rechecks the active board scope before writing or dispatching.
+Every edit starts from the `e` menu. Every write requires a submit/cancel confirmation showing the ticket and proposed change. Before each write, a search checks that the ticket is still in the board filter and sprint from the last refresh. Dispatch checks a freshly loaded scope. If the sprint closes while the board is open, writes still pass this check until you press `r`.
 
-Status changes fetch fresh transitions. If a transition needs required fields, the plugin names them and asks you to complete it in Jira. Points updates change only your configured `storyPointsField` and confirm the stored value with a read-back. Comments use the issue comment endpoint with an Atlassian Document Format (ADF) body, never a description replacement or transition update. Each typed line becomes an ADF paragraph, including blank lines; Markdown characters remain literal text.
+After you submit, the board reopens at once with the change applied and sends the write in the background. Writes run one at a time, in order. While a write is in flight, its Status cell shows `◌` and the line under the search bar shows the number pending. When Jira confirms the write, the board reads the ticket back, so any field a workflow changed also shows. What happens when a write fails depends on the failure:
 
-The comment editor is the executable named by `VISUAL`, then `EDITOR`, or `vi`. Set it to an executable path without shell arguments. A cancelled or failed comment keeps its draft for the current browser session. Closing the browser removes drafts and previews, so copy a draft before closing if you need it later.
+| Failure | What the board does |
+| --- | --- |
+| Jira rejects the write (HTTP 4xx), or the ticket left the sprint | Rolls back the change and shows the reason in red. |
+| The outcome is unknown (timeout, network error, HTTP 5xx, unreadable response) | Reads the ticket back and shows what Jira holds. If that read fails too, it keeps your value and marks the ticket `!` until the next refresh. |
+| Jira accepted the write, but the read-back failed | Keeps your value and shows a red note. |
 
-Writes are never retried automatically. Rate-limited reads allow at most two retries within a 30-second request budget and honour `Retry-After`; each attempt has a 10-second timeout. If a write fails, times out or returns an unreadable result, inspect Jira before repeating it. A successful write followed by a failed refresh can also leave a stale list; refresh to check the stored state.
+If you quit with writes pending, the board waits for them. A failure that arrives after the board closes prints before the pane exits. Killing the process with writes pending leaves their outcome unknown; check Jira.
+
+Status changes load the transitions available when you open the picker, after any pending writes finish. If a transition needs required fields, the plugin names them and asks you to complete it in Jira. A transition that's no longer available is rejected by Jira and rolled back. Points updates change only your configured `storyPointsField` and confirm the stored value with a read-back. Comments use the issue comment endpoint with an Atlassian Document Format (ADF) body, never a description replacement or transition update. Each typed line becomes an ADF paragraph, including blank lines; Markdown characters remain literal text.
+
+The comment editor is the executable named by `VISUAL`, then `EDITOR`, or `vi`. Set it to an executable path without shell arguments. A cancelled or failed comment keeps its draft for the current browser session. The draft is deleted only after Jira accepts the comment, and you can't start another comment on the same ticket until the first one finishes. Closing the browser removes drafts and previews, so copy a draft before closing if you need it later.
+
+Writes are never retried automatically. Rate-limited reads allow at most two retries within a 30-second request budget and honour `Retry-After`; each attempt has a 10-second timeout. If a write times out or returns an unreadable result, inspect Jira before repeating it. Changes other people make appear only after you press `r`.
 
 ## Privacy and limits
 

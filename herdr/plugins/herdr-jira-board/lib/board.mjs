@@ -47,6 +47,8 @@ export class BoardView {
     this.header = state.header ?? '';
     this.alert = state.alert ?? '';
     this.me = state.me ?? null;
+    this.marks = state.marks ?? {};
+    this.pending = state.pending ?? 0;
     this.previewHidden = state.previewHidden === true;
     this.input = new Input();
     this.input.setValue(safeText(state.query ?? '').replace(/[\r\n\t]/g, ' '));
@@ -62,6 +64,19 @@ export class BoardView {
     this.ready = this.updateMatches();
   }
   invalidate() { this.input.invalidate(); this.details.invalidate(); }
+  // Background writes push new issues while the board is open; the query, sort and selection stay.
+  update({ issues, header, alert, marks, pending } = {}) {
+    if (this.closed) return;
+    if (header !== undefined) this.header = header;
+    if (alert !== undefined) this.alert = alert;
+    if (marks !== undefined) this.marks = marks;
+    if (pending !== undefined) this.pending = pending;
+    if (issues) {
+      this.issues = issues;
+      this.previewStale = true;
+      this.ready = this.updateMatches();
+    } else this.requestRender();
+  }
   async updateMatches() {
     this.searchController?.abort();
     const controller = new AbortController();
@@ -74,7 +89,7 @@ export class BoardView {
       const matches = await this.filter(this.issues, this.input.getValue(), { signal: controller.signal });
       if (this.closed || controller.signal.aborted) return;
       this.matches = sortIssues(matches, this.sort);
-      this.selectedIndex = Math.max(0, matches.findIndex(issue => issue.key === selected));
+      this.selectedIndex = Math.max(0, this.matches.findIndex(issue => issue.key === selected));
     } catch {
       if (this.closed || controller.signal.aborted) return;
       this.matches = [];
@@ -176,9 +191,11 @@ export class BoardView {
       }
       searchLine = truncateToWidth(searchLine, layout.innerWidth, '');
       const issue = this.matches[this.selectedIndex];
-      if (issue?.key !== this.previewKey) {
+      if (issue?.key !== this.previewKey || this.previewStale) {
+        // An update to the same ticket keeps your place in its preview.
+        if (issue?.key !== this.previewKey) this.previewOffset = 0;
         this.previewKey = issue?.key;
-        this.previewOffset = 0;
+        this.previewStale = false;
         this.details.setText(issue ? preview(issue) : '(No ticket selected)');
       }
       const previewLines = layout.previewWidth ? this.details.render(layout.previewWidth) : [];
@@ -187,7 +204,7 @@ export class BoardView {
       const frame = renderBoardFrame({ layout, searchLine, header: this.header, issues: this.matches,
         selectedIndex: this.selectedIndex, previewLines, previewOffset: this.previewOffset,
         searchMode: this.searchMode, busy: this.busy, error: this.error, alert: this.alert, sort: this.sort,
-        summary: statusSummary(this.issues), me: this.me });
+        summary: statusSummary(this.issues), me: this.me, marks: this.marks, pending: this.pending });
       if (frame.length !== layout.height || frame.some(line => visibleWidth(line) > width)) throw new Error('Invalid board frame.');
       return frame;
     } catch {
@@ -200,7 +217,7 @@ export class BoardView {
   }
 }
 
-export async function browse(issues, state, { terminal, filter, onView } = {}) {
+export async function browse(issues, state, { terminal, filter, onView, onOpen = () => {} } = {}) {
   if (!terminal && (!process.stdin.isTTY || !process.stdout.isTTY)) throw new Error('Open the Jira board in an interactive terminal.');
   const screen = terminal ?? new BoardTerminal();
   const tui = new TUI(screen, true);
@@ -218,6 +235,7 @@ export async function browse(issues, state, { terminal, filter, onView } = {}) {
     onAction: value => finish(value), onClose: () => finish(null), onError: error => finish(null, error) });
   tui.addChild(view);
   tui.setFocus(view);
+  onOpen(view);
   const restore = () => {
     if (restored || !started) return;
     restored = true;

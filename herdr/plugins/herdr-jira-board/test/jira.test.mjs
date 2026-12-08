@@ -55,6 +55,8 @@ async function fixture(overrides = {}) {
   };
   return { jira: await new Jira({ email: 'test@example.invalid', token: 'test-token', ...settings }, { fetch }).init(), calls, handlers };
 }
+const done = { id: '31', name: 'Done', fields: {} };
+const scopeRoutes = [routes.board, routes.filter, routes.sprints];
 const writes = calls => calls.filter(call => call.route.startsWith('PUT ') || (call.route.startsWith('POST ') && call.route !== routes.search));
 
 test('initialisation requires a nonempty account ID from the direct REST endpoint', async () => {
@@ -254,17 +256,18 @@ const commentADF = { type: 'doc', version: 1, content: [
 ] };
 const mutations = [
   ['points', jira => jira.points('DATA-1', 5), routes.points, { fields: { [POINT_FIELD]: 5 } }],
-  ['transition', jira => jira.transition('DATA-1', '31'), routes.transition, { transition: { id: '31' } }],
+  ['transition', jira => jira.transition('DATA-1', done), routes.transition, { transition: { id: '31' } }],
   ['comment', jira => jira.comment('DATA-1', commentText), routes.comment, { body: commentADF }],
 ];
 
 for (const [label, mutate, operation, payload] of mutations) {
-  test(`${label} rechecks scope and writes only its specified fields`, async () => {
+  test(`${label} checks the cached scope with one key search and writes only its specified fields`, async () => {
     const { jira, calls } = await fixture();
     await jira.snapshot();
     calls.length = 0;
     await mutate(jira);
-    assert.equal(calls[0].route, routes.board);
+    assert.equal(calls[0].route, routes.search);
+    assert.equal(calls.some(c => scopeRoutes.includes(c.route)), false);
     const check = calls.findIndex(c => c.route === routes.search);
     assert.equal(calls[check].body.jql, `${jql} AND key = DATA-1 ORDER BY key ASC`);
     assert.ok(check < calls.findIndex(c => c.route === operation));
@@ -289,9 +292,25 @@ for (const [label, mutate, operation, payload] of mutations) {
 
   test(`${label} never retries a timed-out write`, async () => {
     const { jira, calls } = await fixture({ [operation]: () => { throw new DOMException('Timed out', 'TimeoutError'); } });
-    await assert.rejects(mutate(jira), /Write outcome is uncertain.*Check Jira before repeating.*No automatic retry/);
+    await assert.rejects(mutate(jira), error => {
+      assert.match(error.message, /Write outcome is uncertain.*Check Jira before repeating.*No automatic retry/);
+      assert.equal(error.uncertain, true);
+      return true;
+    });
     assert.equal(writes(calls).length, 1);
     assert.equal(calls.some(c => c.route === routes.issue), false);
+  });
+
+  test(`${label} reports a 4xx rejection as definite and a 5xx as uncertain`, async () => {
+    for (const [status, unsure] of [[400, undefined], [403, undefined], [429, undefined], [500, true], [503, true]]) {
+      const { jira, calls } = await fixture({ [operation]: () => new Response(null, { status }) });
+      await assert.rejects(mutate(jira), error => {
+        assert.match(error.message, new RegExp(`HTTP ${status}`));
+        assert.equal(error.uncertain, unsure);
+        return true;
+      });
+      assert.equal(writes(calls).length, 1);
+    }
   });
 
   test(`${label} accepts an empty 204 write response`, async () => {
@@ -305,43 +324,88 @@ test('all keyed operations reject invalid keys before any request', async () => 
   const { jira, calls } = await fixture();
   calls.length = 0;
   for (const key of ['OTHER-1', 'DATA-0', 'DATA-1 OR 1=1', '../DATA-1', null]) {
-    for (const operation of [() => jira.assertScope(key), () => jira.transitions(key), () => jira.transition(key, '31'), () => jira.points(key, 5), () => jira.comment(key, 'Comment')]) {
+    for (const operation of [() => jira.assertScope(key), () => jira.transitions(key), () => jira.transition(key, done), () => jira.points(key, 5), () => jira.comment(key, 'Comment')]) {
       await assert.rejects(operation(), /Invalid DATA/);
     }
   }
   assert.deepEqual(calls, []);
 });
 
-test('transitions are fetched again at submission and stale choices are blocked', async () => {
-  const { jira, calls, handlers } = await fixture();
-  assert.deepEqual((await jira.transitions('DATA-1')).map(t => t.id), ['31']);
-  handlers[routes.transitions] = () => ({ transitions: [{ id: '41', name: 'Review', fields: {} }, { id: '31', name: 'Done', fields: {}, isAvailable: false }] });
-  await assert.rejects(jira.transition('DATA-1', '31'), /no longer available/);
-  assert.deepEqual(calls.filter(c => c.route === routes.transitions).map(c => c.query), Array.from({ length: 2 }, () => ({ expand: 'transitions.fields' })));
-  assert.deepEqual(writes(calls), []);
+test('a transition submits the picker choice without fetching transitions again, and a stale choice is a definite rejection', async () => {
+  const { jira, calls } = await fixture({ [routes.transition]: () => new Response(null, { status: 400 }) });
+  await jira.snapshot();
+  const [choice] = await jira.transitions('DATA-1');
+  calls.length = 0;
+  await assert.rejects(jira.transition('DATA-1', choice), error => {
+    assert.match(error.message, /HTTP 400/);
+    assert.equal(error.uncertain, undefined);
+    return true;
+  });
+  assert.deepEqual(calls.map(c => c.route), [routes.search, routes.transition]);
+  assert.deepEqual(writes(calls).map(c => c.body), [{ transition: { id: '31' } }]);
 });
 
-test('fresh required transition fields block the write and explain what to complete in Jira', async () => {
-  const { jira, calls, handlers } = await fixture();
-  await jira.transitions('DATA-1');
-  handlers[routes.transitions] = () => ({ transitions: [{ id: '31', name: 'Done', fields: { resolution: { required: true, name: 'Resolution' }, customfield_7: { required: true }, optional: { required: false, name: 'Optional' } } }] });
-  await assert.rejects(jira.transition('DATA-1', '31'), error => {
+test('required transition fields block the write and explain what to complete in Jira', async () => {
+  const { jira, calls } = await fixture();
+  calls.length = 0;
+  const choice = { id: '31', name: 'Done', fields: { resolution: { required: true, name: 'Resolution' }, customfield_7: { required: true }, optional: { required: false, name: 'Optional' } } };
+  await assert.rejects(jira.transition('DATA-1', choice), error => {
     assert.match(error.message, /Complete this transition in Jira/);
     assert.match(error.message, /Resolution, customfield_7/);
     assert.doesNotMatch(error.message, /Optional/);
+    assert.equal(error.uncertain, undefined);
     return true;
   });
-  assert.equal(calls.filter(c => c.route === routes.transitions).length, 2);
-  assert.deepEqual(writes(calls), []);
+  assert.deepEqual(calls, []);
 });
 
 for (const transitions of [{}, [null], [{ id: 31, name: 'Done', fields: {} }], [{ id: '31', fields: {} }], [{ id: '31', name: 'Done', fields: [] }], [{ id: '31', name: 'Done' }]]) {
-  test(`malformed transitions block writes: ${JSON.stringify(transitions)}`, async () => {
+  test(`malformed transitions are refused: ${JSON.stringify(transitions)}`, async () => {
     const { jira, calls } = await fixture({ [routes.transitions]: () => ({ transitions }) });
-    await assert.rejects(jira.transition('DATA-1', '31'), /Malformed transitions/);
+    await assert.rejects(jira.transitions('DATA-1'), /Malformed transitions/);
     assert.deepEqual(writes(calls), []);
   });
 }
+
+for (const choice of [null, '31', { id: 31, fields: {} }, { id: '31' }, { id: '31', fields: [] }]) {
+  test(`a malformed transition choice blocks the write: ${JSON.stringify(choice)}`, async () => {
+    const { jira, calls } = await fixture();
+    calls.length = 0;
+    await assert.rejects(jira.transition('DATA-1', choice), /Malformed transitions/);
+    assert.deepEqual(calls, []);
+  });
+}
+
+test('a plain scope check ignores the cache, so dispatch still checks a fresh sprint', async () => {
+  const { jira, calls } = await fixture();
+  await jira.snapshot();
+  calls.length = 0;
+  await jira.assertScope('DATA-1');
+  assert.deepEqual(calls.map(c => c.route), [...scopeRoutes, routes.search]);
+  calls.length = 0;
+  await jira.assertScope('DATA-1', { cached: true });
+  assert.deepEqual(calls.map(c => c.route), [routes.search]);
+});
+
+test('a snapshot without one active sprint clears the cached scope', async () => {
+  const { jira, calls, handlers } = await fixture();
+  await jira.snapshot();
+  handlers[routes.sprints] = () => page([]);
+  await jira.snapshot();
+  calls.length = 0;
+  await assert.rejects(jira.assertScope('DATA-1', { cached: true }), /no longer in the active board scope/);
+  assert.deepEqual(calls.map(c => c.route), [routes.board, routes.filter, routes.sprints]);
+});
+
+test('issue reads one ticket with the board fields and refuses another key', async () => {
+  const { jira, calls, handlers } = await fixture();
+  calls.length = 0;
+  assert.equal((await jira.issue('DATA-1')).fields.points, 5);
+  assert.deepEqual(calls.map(c => [c.route, c.query]), [[routes.issue, { fields: fields.join(',') }]]);
+  handlers[routes.issue] = () => issue('DATA-2');
+  await assert.rejects(jira.issue('DATA-1'), /different ticket/);
+  await assert.rejects(jira.issue('DATA-0'), /Invalid DATA/);
+});
 
 test('blank comments are rejected before any request', async () => {
   const { jira, calls } = await fixture();
@@ -369,7 +433,11 @@ test('only supported story points reach Jira, including zero', async () => {
 
 test('a failed story points readback reports an unconfirmed write without retrying', async () => {
   const { jira, calls } = await fixture({ [routes.issue]: () => { throw new Error('Read timed out'); } });
-  await assert.rejects(jira.points('DATA-1', 5), /not confirmed after the write returned.*Check Jira before repeating/);
+  await assert.rejects(jira.points('DATA-1', 5), error => {
+    assert.match(error.message, /not confirmed after the write returned.*Check Jira before repeating/);
+    assert.equal(error.uncertain, true);
+    return true;
+  });
   assert.equal(writes(calls).length, 1);
 });
 

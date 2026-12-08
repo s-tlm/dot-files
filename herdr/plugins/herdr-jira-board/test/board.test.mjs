@@ -730,3 +730,61 @@ test('p and f report the view so it can be saved, and search text does not', asy
   view.handleInput('f');
   assert.deepEqual(views, [{ sort: null, previewHidden: true }, { sort: 'key', previewHidden: true }]);
 });
+
+test('update swaps in new issues and keeps the query, sort, selection and preview position', async t => {
+  const { view } = model(t, {}, { query: '', selected: 'DATA-3', sort: 'key' });
+  await view.ready;
+  view.render(120);
+  view.handleInput('J');
+  view.handleInput('J');
+  view.render(120);
+  const offset = view.previewOffset;
+  assert.ok(offset > 0);
+  const changed = issues.map(i => (i.key === 'DATA-3' ? issue(3, { status: { name: 'In Progress' } }) : i));
+  view.update({ issues: changed, header: 'DATA-3: status change sent.', marks: { 'DATA-3': 'pending' }, pending: 1 });
+  await view.ready;
+  const frame = plain(view.render(120));
+  assert.equal(view.matches[view.selectedIndex].key, 'DATA-3');
+  assert.equal(view.sort, 'key');
+  assert.equal(view.previewOffset, offset, 'an update to the same ticket keeps the preview position');
+  assert.match(frame[2], /1 pending/);
+  assert.match(frame[2], /DATA-3: status change sent\./);
+  assert.ok(frame.some(line => /› DATA-3 .*◌ In Progr/.test(line)));
+  view.handleInput('k');
+  view.update({ marks: { 'DATA-3': 'warning' }, pending: 0, alert: 'DATA-3: check Jira.' });
+  const next = plain(view.render(120));
+  assert.match(next[2], /DATA-3: check Jira\./);
+  assert.doesNotMatch(next[2], /pending/);
+  assert.ok(next.some(line => /  DATA-3 .*! In Progr/.test(line)));
+});
+
+test('update after the board closes is ignored', async t => {
+  const { view, renders } = model(t);
+  await view.ready;
+  view.handleInput('q');
+  const count = renders.length;
+  view.update({ issues: [], alert: 'late' });
+  assert.equal(renders.length, count);
+  assert.equal(view.alert, '');
+});
+
+test('browse hands the open view to onOpen so background writes can update it', { timeout: 10000 }, async () => {
+  const terminal = new FakeTerminal();
+  let opened;
+  const pending = browse(issues, { query: '', selected: 'DATA-2' }, { terminal, filter: async source => source, onOpen: view => { opened = view; } });
+  assert.ok(opened instanceof BoardView);
+  await delay(160);
+  opened.update({ alert: 'DATA-2: comment failed.' });
+  await delay(40);
+  assert.match(stripVTControlCharacters(terminal.output.join('')), /DATA-2: comment failed\./);
+  terminal.onInput('q');
+  assert.equal(await pending, null);
+  assert.equal(opened.closed, true);
+  restored(terminal);
+});
+
+test('a saved sort keeps the saved selection after the first search', async t => {
+  const { view } = model(t, {}, { selected: 'DATA-3', sort: 'key' });
+  await view.ready;
+  assert.equal(view.matches[view.selectedIndex].key, 'DATA-3');
+});
