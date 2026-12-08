@@ -39,6 +39,8 @@ export const statusStyle = status => STATUS_BY_NAME.get(String(status?.name ?? '
   ?? CATEGORY_STYLES[status?.statusCategory?.key] ?? null;
 const isDone = status => status?.statusCategory?.key === 'done' || String(status?.name ?? '').trim().toLowerCase() === 'done';
 
+const MARKS = { pending: { glyph: '◌' }, warning: { glyph: '!', style: { colour: PALETTE.red, bold: true } } };
+
 const DAY = 86_400_000;
 export function ageColour(created, now) {
   const days = Math.floor((now - Date.parse(created ?? '')) / DAY);
@@ -112,7 +114,7 @@ function footer(width, index, count, searchMode, scrollable) {
 export function renderBoardFrame({
   layout, searchLine = '', header = '', issues = [], selectedIndex = 0,
   previewLines = [], previewOffset = 0, searchMode = false, busy = false, error = '', alert = '', sort = null,
-  summary = '', me = null, now = Date.now(), colour = !process.env.NO_COLOR,
+  summary = '', me = null, marks = {}, pending = 0, now = Date.now(), colour = !process.env.NO_COLOR,
 }) {
   const { width, height, padding, innerWidth, tableWidth, previewWidth, bodyHeight, tooSmall } = layout;
   const lines = Array(height).fill('');
@@ -137,7 +139,8 @@ export function renderBoardFrame({
   const rule = muted('─'.repeat(innerWidth));
   put(0, searchLine);
   put(1, rule);
-  put(2, [busy ? 'Searching…' : '', danger(plain(error)), danger(plain(alert)), summary, plain(header)].filter(Boolean).join('  '));
+  put(2, [busy ? 'Searching…' : '', danger(plain(error)), danger(plain(alert)),
+    pending ? paint(`${pending} pending`, { colour: PALETTE.yellow }, colour) : '', summary, plain(header)].filter(Boolean).join('  '));
   put(3, split(`\x1b[1;38;5;8m${cells(headings)}${reset}`, 'Preview'));
   put(4, split(muted('─'.repeat(tableWidth)), '─'.repeat(previewWidth)));
   const start = Math.max(0, Math.min(index - Math.floor(bodyHeight / 2), issues.length - bodyHeight));
@@ -155,9 +158,11 @@ export function renderBoardFrame({
       const done = isDone(fields.status);
       const assigneeStyle = !fields.assignee ? { colour: PALETTE.overlay }
         : me && fields.assignee.accountId === me ? { colour: PALETTE.lavender } : null;
+      // ◌ marks a write still in flight; ! marks one Jira may not have applied.
+      const mark = MARKS[marks[issue.key]];
       table = cells([`${selected ? '›' : ' '} ${plain(issue.key)}`, createdDate(fields.created), fields.summary,
-        fields.status?.name, fields.assignee?.displayName ?? 'Unassigned'],
-      [null, done ? null : { colour: ageColour(fields.created, now) }, null, statusStyle(fields.status), assigneeStyle]);
+        `${mark ? `${mark.glyph} ` : ''}${plain(fields.status?.name)}`, fields.assignee?.displayName ?? 'Unassigned'],
+      [null, done ? null : { colour: ageColour(fields.created, now) }, null, mark?.style ?? statusStyle(fields.status), assigneeStyle]);
       if (done && colour) table = `\x1b[2m${table}\x1b[22m`;
       if (selected) table = `\x1b[48;5;237m${table}${reset}`;
     } else if (!issues.length && row === 0) {
