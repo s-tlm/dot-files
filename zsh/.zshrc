@@ -62,3 +62,6 @@ source "$HOMEBREW_PREFIX/share/zsh-syntax-highlighting/zsh-syntax-highlighting.z
 
 # starship
 eval "$(starship init zsh)"
+
+# Tailscale CLI from the standalone app
+alias tailscale="/Applications/Tailscale.app/Contents/MacOS/Tailscale"
