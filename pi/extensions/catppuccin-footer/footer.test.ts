@@ -20,7 +20,7 @@ import {
     summariseUsage,
     thinkingColour,
 } from "./format.ts";
-import { createPullRequestClient, parseGitHubRemote, pullRequestStatus } from "./pr.ts";
+import { createPullRequestClient, latestCheckRuns, parseGitHubRemote, pullRequestStatus } from "./pr.ts";
 import { findRepository } from "./repo.ts";
 
 interface Paint {
@@ -472,6 +472,21 @@ describe("pull requests", () => {
         assert.equal(pullRequestStatus({ ...facts, mergeableState: "dirty" }), "other");
     });
 
+    test("keeps only the newest run of each check, so a passed rerun replaces a cancelled one", () => {
+        const runs = [
+            { id: 2, name: "lint", status: "completed", conclusion: "success" },
+            { id: 1, name: "lint", status: "completed", conclusion: "cancelled" },
+            { id: 3, name: "test", status: "completed", conclusion: "failure" },
+        ];
+        assert.deepEqual(
+            latestCheckRuns(runs).map((run) => [run.name, run.conclusion]),
+            [
+                ["lint", "success"],
+                ["test", "failure"],
+            ],
+        );
+    });
+
     test("parses github.com remotes", () => {
         const expected = { owner: "easygodata", repo: "easygo-data-platform" };
         assert.deepEqual(parseGitHubRemote("git@github.com:easygodata/easygo-data-platform.git\n"), expected);
@@ -485,7 +500,12 @@ describe("pull requests", () => {
         const routes: Record<string, unknown> = {
             [`${REPO}/pulls?state=open&head=o%3Amain&per_page=1`]: [{ number: 42, html_url: pr.url }],
             [`${REPO}/pulls/42`]: { number: 42, html_url: pr.url, draft: false, mergeable_state: "clean", head: { sha: "abc" } },
-            [`${REPO}/commits/abc/check-runs?per_page=100`]: { check_runs: [{ status: "completed", conclusion: "success" }] },
+            [`${REPO}/commits/abc/check-runs?per_page=100`]: {
+                check_runs: [
+                    { id: 2, name: "lint", status: "completed", conclusion: "success" },
+                    { id: 1, name: "lint", status: "completed", conclusion: "cancelled" },
+                ],
+            },
             [`${REPO}/commits/abc/status`]: { state: "success", statuses: [] },
         };
         const exec = async (command: string) => ({ stdout: command === "gh" ? "token\n" : "git@github.com:o/r.git\n", code: 0 });

@@ -52,8 +52,25 @@ interface PullDetail extends PullSummary {
     requested_teams?: unknown[];
 }
 
+interface CheckRun {
+    id: number;
+    name: string;
+    status: string;
+    conclusion: string | null;
+}
+
 interface CheckRuns {
-    check_runs: { status: string; conclusion: string | null }[];
+    check_runs: CheckRun[];
+}
+
+/** The newest run of each check, as GitHub reports it; a rerun replaces the cancelled or failed run before it. */
+export function latestCheckRuns<T extends { id: number; name: string }>(runs: T[]): T[] {
+    const latest = new Map<string, T>();
+    for (const run of runs) {
+        const seen = latest.get(run.name);
+        if (!seen || run.id > seen.id) latest.set(run.name, run);
+    }
+    return [...latest.values()];
 }
 
 interface CombinedStatus {
@@ -125,6 +142,7 @@ export function createPullRequestClient(exec: Exec, fetchImpl: Fetch = fetch) {
                 get<CombinedStatus>(`${repo}/commits/${pr.head.sha}/status`),
             ]);
 
+            const checkRuns = latestCheckRuns(runs.check_runs);
             return {
                 number: pr.number,
                 url: pr.html_url,
@@ -133,11 +151,11 @@ export function createPullRequestClient(exec: Exec, fetchImpl: Fetch = fetch) {
                     mergeableState: pr.mergeable_state ?? "unknown",
                     reviewersRequested: (pr.requested_reviewers?.length ?? 0) + (pr.requested_teams?.length ?? 0) > 0,
                     checksFailing:
-                        runs.check_runs.some((run) => FAILED_CONCLUSIONS.has(run.conclusion ?? "")) ||
+                        checkRuns.some((run) => FAILED_CONCLUSIONS.has(run.conclusion ?? "")) ||
                         status.state === "failure" ||
                         status.state === "error",
                     checksPending:
-                        runs.check_runs.some((run) => run.status !== "completed") ||
+                        checkRuns.some((run) => run.status !== "completed") ||
                         status.statuses.some((context) => context.state === "pending"),
                 }),
             };
