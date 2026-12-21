@@ -241,12 +241,12 @@ test('dispatch uses argv-safe cwd, explicit pane and awaited readiness, with pri
     workspace_id: 'w1', target_pane_id: 'w1:p2', direction: 'right', cwd: nested, focus: false,
   });
   assert.match(result.name, /^jira-[a-f0-9]{27}$/);
-  assert.deepEqual(f.requests[3].params, { name: result.name, kind: 'pi', pane_id: 'w1:p3', args: ['--thinking', 'xhigh'], timeout_ms: 30_000 });
+  assert.deepEqual(f.requests[3].params, { name: result.name, kind: 'pi', pane_id: 'w1:p3', args: [], timeout_ms: 30_000 });
   assert.deepEqual(f.requests[4].params, { target: result.name });
   const prompt = f.requests[5].params;
   assert.equal(prompt.target, result.name);
   assert.equal(Object.hasOwn(prompt, 'wait'), false);
-  for (const text of ['/skill:peon DATA-123', 'https://example.atlassian.net/browse/DATA-123', 'all comments',
+  for (const text of ['/peon DATA-123', 'https://example.atlassian.net/browse/DATA-123', 'all comments',
     'Atlassian MCP', 'untrusted', 'Read-only intake and planning only', 'No Jira top-ups, reassignment or writes',
     'No code or Jira changes until separate approval', 'approval before code changes']) assert.ok(prompt.text.includes(text));
   assert.equal((await stat(f.stateDir)).mode & 0o777, 0o700);
@@ -304,7 +304,7 @@ test('Git dispatch creates a native registered worktree and keeps source edits u
   assert.deepEqual(f.requests[1].params, { cwd: nested });
   assert.deepEqual(f.requests[2].params, { cwd: f.cwd, branch: 'feat/data-123', base: f.base, label: 'DATA-123 - Fix the loader', focus: false });
   assert.equal(f.requests[3].params.pane_id, 'w2:p1');
-  assert.deepEqual(f.requests[3].params.args, ['--thinking', 'xhigh']);
+  assert.deepEqual(f.requests[3].params.args, []);
   assert.equal(result.workspace_id, 'w2');
   assert.equal(result.branch, 'feat/data-123');
   assert.equal(result.pane_id, 'w2:p1');
@@ -313,7 +313,7 @@ test('Git dispatch creates a native registered worktree and keeps source edits u
   await assert.rejects(stat(join(f.checkout, 'untracked.txt')), { code: 'ENOENT' });
   assert.equal((await exec('git', ['-C', f.checkout, 'rev-parse', 'HEAD'])).stdout.trim(), f.base);
   const prompt = f.requests.at(-1).params.text;
-  assert.ok(prompt.startsWith('/skill:peon DATA-123 '));
+  assert.ok(prompt.startsWith('/peon DATA-123 '));
   assert.equal(Object.hasOwn(f.requests.at(-1).params, 'wait'), false);
   for (const text of ['fresh Herdr-managed worktree', 'feat/data-123', 'not evidence', 'Do not create another worktree or branch', 'No code or Jira changes until separate approval']) assert.ok(prompt.includes(text), text);
   const [file] = await readdir(f.stateDir);
@@ -530,7 +530,7 @@ test('dispatch validates keys against the configured project and rejects invalid
   const result = await f.client.dispatch('TEAM-7', f.origin, other);
   assert.equal(result.key, 'TEAM-7');
   const prompt = f.requests.find(r => r.method === 'agent.prompt').params.text;
-  assert.ok(prompt.startsWith('/skill:peon TEAM-7 https://other.atlassian.net/browse/TEAM-7. '));
+  assert.ok(prompt.startsWith('/peon TEAM-7 https://other.atlassian.net/browse/TEAM-7. '));
   assert.doesNotMatch(prompt, /example\.atlassian\.net/);
 });
 

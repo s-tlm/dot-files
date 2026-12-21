@@ -4,7 +4,7 @@ Browse your Jira board's active sprint in a floating pane. The TUI renders a ful
 
 ## Install
 
-You need Node 22 or later, fzf 0.74.5 or later, Herdr 0.9.5 or later and pi with the `peon` skill. The installed version was checked against Herdr protocol 22. Git-backed launches also need Git.
+You need Node 22 or later, fzf 0.74.5 or later, Herdr 0.9.5 or later and pi with the `peon` extension from `pi/extensions/peon`. The installed version was checked against Herdr protocol 22. Git-backed launches also need Git.
 
 The plugin lives in your dotfiles at `herdr/plugins/herdr-jira-board`. `herdr plugin link` points Herdr at that folder, so pulling your dotfiles updates the plugin.
 
@@ -140,7 +140,7 @@ Uncommitted edits and untracked files stay in your original checkout. The plugin
 
 Outside Git, peon starts in a sibling pane in the captured directory and workspace. Missing directories, permission or trust failures, and unknown API failures stop dispatch rather than falling back to another directory or your focused pane. The board shows dispatch and write failures in red under the search bar.
 
-A new pane's shell can still be initialising after Herdr creates the worktree. The plugin retries startup only when Herdr explicitly returns `agent_pane_busy`, which sends no input and reserves no name. Shell eligibility and pi readiness share a 30-second deadline; timeouts, socket failures and other startup errors are never retried. Pi starts with `--thinking xhigh`. The plugin then submits `/skill:peon` with the ticket key and URL. Once Herdr acknowledges submission, you return to the board while peon continues in the background. The board doesn't wait for peon's task or plan to finish. Peon must read current details and all comments through Atlassian MCP. For Git launches, it uses the prepared worktree and branch rather than treating that fresh branch as existing work or creating another. Dispatch authorises read-only intake and planning, not code changes, Jira top-ups or automatic reassignment. You must approve the resulting plan separately.
+A new pane's shell can still be initialising after Herdr creates the worktree. The plugin retries startup only when Herdr explicitly returns `agent_pane_busy`, which sends no input and reserves no name. Shell eligibility and pi readiness share a 30-second deadline; timeouts, socket failures and other startup errors are never retried. The plugin then submits `/peon` with the ticket key and URL, which switches pi to Claude Opus 5.5 with high thinking. Once Herdr acknowledges submission, you return to the board while peon continues in the background. The board doesn't wait for peon's task or plan to finish. Peon must read current details and all comments through Atlassian MCP. For Git launches, it uses the prepared worktree and branch rather than treating that fresh branch as existing work or creating another. Dispatch authorises read-only intake and planning, not code changes, Jira top-ups or automatic reassignment. You must approve the resulting plan separately.
 
 Dispatch records contain identifiers, branch names and delivery stages, not ticket descriptions. You'll find them under `${XDG_STATE_HOME:-~/.local/state}/herdr-jira-board/`, keyed by socket, originating workspace and ticket. Repeated keypresses don't create another worker. An uncertain worktree creation, split, startup or prompt outcome blocks a repeated dispatch. Inspect Herdr's worktrees and the named pi pane before clearing any record; a timeout doesn't prove that creation or delivery failed.
 
