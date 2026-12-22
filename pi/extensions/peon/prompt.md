@@ -10,10 +10,10 @@ classify, guardrails, gaps, ticket, plan, implement, report and close-out. A
 
 ## Roles
 
-- **You are the orchestrator.** `/peon` runs you on Claude Opus 5.5 with high
+- **You are the orchestrator.** `/peon` runs you on Claude Opus 5.6 with high
   thinking. You own intake, the plan, review of worker output, checks,
   commits, the PR, the report and every Jira or Slack action.
-- **Workers implement.** A `peon-worker` agent runs on Claude Sonnet 5.5
+- **Workers implement.** A `peon-worker` agent runs on Claude Sonnet 5.6
   with medium thinking and does one task from the approved plan. Its agent
   file sets the model, so don't pass `model` or `thinking` when you launch
   one.

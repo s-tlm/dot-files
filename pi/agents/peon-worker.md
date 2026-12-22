@@ -3,7 +3,7 @@ description: >
   Implements one task from an approved peon plan. Edits only the files the
   task names, runs the task's check and makes no git, Jira or Slack writes.
   Launched by the peon orchestrator, one per task.
-model: anthropic/claude-sonnet-5-5
+model: anthropic/claude-sonnet-5-6
 thinking: medium
 prompt_mode: append
 disallowed_tools: mcp__slack__slack_send_message, mcp__slack__slack_schedule_message, mcp__slack__slack_add_reaction
