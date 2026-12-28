@@ -22,6 +22,10 @@ export const BLOCKED_TOOLS = new Set([
   "mcp__slack__slack_schedule_message",
   "mcp__slack__slack_add_reaction",
 ]);
+// The one reaction allowed: on-call requests get it when the user says they're done.
+const isDoneReaction = (event: { toolName: string; input: unknown }) =>
+  event.toolName === "mcp__slack__slack_add_reaction" &&
+  (event.input as { emoji?: unknown }).emoji === "white_check_mark";
 const PROMPT = readFileSync(new URL("./prompt.md", import.meta.url), "utf8");
 
 export default function (pi: ExtensionAPI) {
@@ -48,11 +52,11 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.on("tool_call", (event) => {
-    if (mode.active && BLOCKED_TOOLS.has(event.toolName)) {
+    if (mode.active && BLOCKED_TOOLS.has(event.toolName) && !isDoneReaction(event)) {
       return {
         block: true,
         reason:
-          "Peon mode keeps Slack draft-only. Save the reply with slack_send_message_draft instead.",
+          "Peon mode keeps Slack draft-only. Save replies with slack_send_message_draft. The only reaction allowed is white_check_mark, on a finished on-call request.",
       };
     }
   });

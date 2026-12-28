@@ -11,6 +11,7 @@ Start it from a pi session inside Herdr, in the `easygo-data-platform` checkout.
 3. Requests for DataOps or Analytics Engineering are skipped. The listening session lists each one with its link.
 4. A data engineering request gets a background tab named after the requester and the date, for example `lazar-23-12`, or `lazar-23-12-2` for a second request that day. Pi starts in the tab and runs `/peon <link>`.
 5. Peon answers questions and drafts the reply in the thread. For a change, it presents a plan and waits for your approval before it creates tickets or edits code.
+6. When you tell the peon the request is done, it adds a :white_check_mark: reaction to the original post. Requests you close without telling the peon don't get one.
 
 If the bot doesn't reply within 5 minutes, or its reply doesn't point to a team, the request opens anyway.
 

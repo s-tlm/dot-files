@@ -94,6 +94,7 @@ export function peonTask(ts: string): string {
         "Plan only: don't create or change tickets, branches or code until I approve the plan in this session.",
         "If it's a question, investigate it read-only now and draft the answer in the thread.",
         "Other sessions share this checkout. After I approve, create a git worktree from the latest origin/main and do all the work there.",
+        `When I say the request is done, including an answered question, add the white_check_mark reaction to the original post (channel_id ${CHANNEL}, message_ts ${ts}). Never add it before then.`,
         'If a Slack draft fails to save, print the reply here and run `herdr notification show "Slack draft failed" --body "<tab name>"`.',
     ].join(" ");
 }

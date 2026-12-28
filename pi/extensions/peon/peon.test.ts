@@ -58,8 +58,8 @@ function harness(options: { models?: object[]; authorised?: boolean } = {}) {
     handlers.get("before_agent_start")!(event, ctx());
     return event.systemPromptOptions.sections.peon;
   };
-  const call = (toolName: string) =>
-    handlers.get("tool_call")!({ toolName, input: {} }, ctx());
+  const call = (toolName: string, input: object = {}) =>
+    handlers.get("tool_call")!({ toolName, input }, ctx());
   const reload = () =>
     handlers.get("session_start")!({ reason: "resume" }, ctx());
   return { state, entries, sent, notices, run, prompt, call, reload };
@@ -106,6 +106,19 @@ test("only peon mode blocks Slack sends, schedules and reactions", async () => {
   for (const name of BLOCKED_TOOLS) assert.equal(h.call(name).block, true);
   assert.equal(h.call("mcp__slack__slack_send_message_draft"), undefined);
   assert.equal(h.call("bash"), undefined);
+});
+
+test("peon mode allows only the white_check_mark reaction", async () => {
+  const h = harness();
+  await h.run("go");
+  const react = (emoji: string) =>
+    h.call("mcp__slack__slack_add_reaction", { emoji });
+  assert.equal(react("white_check_mark"), undefined);
+  assert.equal(react("eyes").block, true);
+  assert.equal(
+    h.call("mcp__slack__slack_send_message", { emoji: "white_check_mark" }).block,
+    true,
+  );
 });
 
 test("a second /peon keeps the model saved by the first", async () => {

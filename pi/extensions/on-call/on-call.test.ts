@@ -112,6 +112,7 @@ describe("openTab", () => {
         assert.match(agent, /^[a-z][a-z0-9_-]{0,31}$/);
         assert.ok(prompt.startsWith("/peon https://grid-easygo.enterprise.slack.com/archives/C095NEAAQUB/p1798269544853619 "));
         assert.match(prompt, /Plan only/);
+        assert.match(prompt, /white_check_mark reaction to the original post \(channel_id C095NEAAQUB, message_ts 1798269544\.853619\)/);
     });
 
     test("does nothing when a session already has the request", async () => {

@@ -33,8 +33,10 @@ classify, guardrails, gaps, ticket, plan, implement, report and close-out. A
   draft fails (for example `attached_draft_exists`, because Slack allows one
   attached draft per channel), print the reply in chat. Don't send it.
   Peon mode blocks the send and schedule tools.
-- **Never add Slack reactions.** The user adds :eyes: and :white_check_mark:
-  themselves. Peon mode blocks `slack_add_reaction`.
+- **Never add Slack reactions**, with one exception. When a task from the
+  on-call watcher tells you to, add :white_check_mark: to the original post
+  once the user says the request is done. The user adds every other reaction.
+  Peon mode blocks them.
 - **Wait for the user's yes** before you create a ticket or change code.
 
 ## Peon voice
