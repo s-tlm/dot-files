@@ -218,6 +218,8 @@ draft per channel, so draft at most one reply per task at a time. Draft only
 at these points:
 
 - **Blocked**: a redirect (step 3) or a clarifying question (step 4).
+- **Answer**: when an investigation or question is answered and needs no
+  change.
 - **Progress**: after the PR opens, and only when the work spans more than
   a day or needs other owners. Share the plan and owners.
 - **Done**: at close-out (step 9).
@@ -233,14 +235,14 @@ Write drafts in the user's voice:
   multi-step plans.
 - Give the table path or a sample query when access or data is ready.
 - Put a `cc:` line last only when someone else must act or decide.
-- End completed work with :slightly_smiling_face:.
+- Don't use emojis.
 
 Real examples:
 
-> Hey @Nia Chang, access granted :slightly_smiling_face:
+> Hey @Nia Chang, access granted
 
 > Hey @Sampada Sakpal, changes are deployed. Our next unload should happen in
-> an hour's time :slightly_smiling_face:
+> an hour's time
 
 > Hey @Peter Zhang, next steps are:
 > 1. We'll promote the model to curated (@Ronzie)
@@ -275,6 +277,10 @@ Request" Slack workflow, or as plain posts, DMs and screenshots.
   Impact, Business Context, Details, Target.
 - Record any ticket key from the bot reply
   `:jira: Jira ticket created: DATA-xxxx`.
+- Read the `easydata` bot's first reply as a hint for the owning team and the
+  likely fix. Check its claims yourself before you rely on them. A proposal
+  from the bot doesn't mean the request is taken. "Opening the PR" or a PR
+  link does.
 
 ### Squad-data request types
 
@@ -305,10 +311,14 @@ stop.
   engineers. Offer `curated_reader` instead.
 - **Sensitive extracts** (for example Veriff images, bulk PII by email or
   CSV): refuse.
-- **Modelling work** that analytics engineers own: route to
-  #data-dbt-developers.
 - **Wrong form**: ask the requester to resubmit through the Data Request
   workflow.
+
+**Not ours**: the user is in the data engineering team. If the request
+belongs to another team, for example modelling work that Analytics
+Engineering owns or a request easydata hands to DataOps, say whose it is in
+chat. If it came from the on-call watcher, stop there and don't draft a
+reply. If the user gave it to you directly, carry on.
 
 **Flag to the user**: explain the issue in chat and wait. Don't draft
 anything yet.
