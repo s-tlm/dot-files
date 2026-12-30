@@ -99,10 +99,8 @@ async function fixture(t, handler, { git = true } = {}) {
         }), () => reject(socket, request, 'worktree_create_failed'));
         return;
       }
-      const result = request.method === 'pane.get'
-        ? { pane: { pane_id: request.params.pane_id, workspace_id: request.params.pane_id.split(':')[0] } }
-        : request.method === 'agent.get' ? { agent: { interactive_ready: true, agent_status: 'idle', pane_id: 'w2:p1', workspace_id: 'w2' } }
-          : { agent: { launch_pending: true, agent_status: 'unknown' } };
+      const result = request.method === 'agent.get' ? { agent: { interactive_ready: true, agent_status: 'idle', pane_id: 'w2:p1', workspace_id: 'w2' } }
+        : { agent: { launch_pending: true, agent_status: 'unknown' } };
       reply(socket, request, result);
     });
   });
@@ -269,14 +267,13 @@ test('dispatch uses argv-safe cwd, explicit pane and awaited readiness', async t
   const nested = join(f.cwd, 'nested');
   await mkdir(nested);
   const result = await f.client.dispatch('DATA-123', f.origin, { cwd: nested, ...target });
-  assert.deepEqual(methods(f), ['pane.get', 'worktree.list', 'worktree.create', 'agent.start', 'agent.get', 'agent.prompt']);
-  assert.deepEqual(f.requests[0].params, { pane_id: 'w1:p2' });
-  assert.deepEqual(f.requests[1].params, { cwd: nested });
-  assert.deepEqual(f.requests[2].params, { cwd: f.cwd, branch: 'feat/data-123', base: f.base, label: 'DATA-123', focus: false });
+  assert.deepEqual(methods(f), ['worktree.list', 'worktree.create', 'agent.start', 'agent.get', 'agent.prompt']);
+  assert.deepEqual(f.requests[0].params, { cwd: nested });
+  assert.deepEqual(f.requests[1].params, { cwd: f.cwd, branch: 'feat/data-123', base: f.base, label: 'DATA-123', focus: false });
   assert.match(result.name, /^jira-[a-f0-9]{27}$/);
-  assert.deepEqual(f.requests[3].params, { name: result.name, kind: 'pi', pane_id: 'w2:p1', args: [], timeout_ms: 30_000 });
-  assert.deepEqual(f.requests[4].params, { target: result.name });
-  const prompt = f.requests[5].params;
+  assert.deepEqual(f.requests[2].params, { name: result.name, kind: 'pi', pane_id: 'w2:p1', args: [], timeout_ms: 30_000 });
+  assert.deepEqual(f.requests[3].params, { target: result.name });
+  const prompt = f.requests[4].params;
   assert.equal(prompt.target, result.name);
   assert.equal(Object.hasOwn(prompt, 'wait'), false);
   for (const text of ['/peon DATA-123', 'https://example.atlassian.net/browse/DATA-123', 'all comments',
@@ -327,11 +324,11 @@ test('Git dispatch creates a native registered worktree and keeps source edits u
   await writeFile(join(f.cwd, 'untracked.txt'), 'private source file\n');
   const result = await f.client.dispatch('DATA-123', origin(nested), { ...target, title: ' Fix\x1b[31m the\n  loader\u202e ' });
   assert.deepEqual(f.requests.map(request => request.method),
-    ['pane.get', 'worktree.list', 'worktree.create', 'agent.start', 'agent.get', 'agent.prompt']);
-  assert.deepEqual(f.requests[1].params, { cwd: nested });
-  assert.deepEqual(f.requests[2].params, { cwd: f.cwd, branch: 'feat/data-123', base: f.base, label: 'DATA-123 - Fix the loader', focus: false });
-  assert.equal(f.requests[3].params.pane_id, 'w2:p1');
-  assert.deepEqual(f.requests[3].params.args, []);
+    ['worktree.list', 'worktree.create', 'agent.start', 'agent.get', 'agent.prompt']);
+  assert.deepEqual(f.requests[0].params, { cwd: nested });
+  assert.deepEqual(f.requests[1].params, { cwd: f.cwd, branch: 'feat/data-123', base: f.base, label: 'DATA-123 - Fix the loader', focus: false });
+  assert.equal(f.requests[2].params.pane_id, 'w2:p1');
+  assert.deepEqual(f.requests[2].params.args, []);
   assert.equal(result.workspace_id, 'w2');
   assert.equal(result.branch, 'feat/data-123');
   assert.equal(result.pane_id, 'w2:p1');
@@ -398,6 +395,22 @@ test('a leftover ticket branch behind HEAD is recreated from the current HEAD', 
   assert.equal(count(f, 'agent.prompt'), 1);
 });
 
+test('a leftover branch Git refuses to delete is reported and creates nothing', async t => {
+  const f = await fixture(t);
+  await git(f, 'branch', 'feat/data-1');
+  await commit(f);
+  const lock = join(f.cwd, '.git', 'refs', 'heads', 'feat', 'data-1.lock');
+  await writeFile(lock, '');
+  await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), error => {
+    assert.equal(error.code, 'BRANCH_DELETE');
+    assert.match(error.message, /Couldn't delete the old branch feat\/data-1\./);
+    return true;
+  });
+  assertNothingCreated(f);
+  await rm(lock);
+  await f.client.dispatch('DATA-1', f.origin, target);
+});
+
 test('an existing ticket branch at HEAD without a worktree is reused', async t => {
   const f = await fixture(t);
   await git(f, 'branch', 'feat/data-1');
@@ -412,7 +425,7 @@ test('an existing ticket branch at HEAD without a worktree is reused', async t =
 test('unborn repositories fail before any worktree or pane mutation', async t => {
   const f = await fixture(t, undefined, { git: 'unborn' });
   await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code('GIT_PREFLIGHT'));
-  assert.deepEqual(f.requests.map(request => request.method), ['pane.get', 'worktree.list']);
+  assert.deepEqual(f.requests.map(request => request.method), ['worktree.list']);
   assert.equal(await linkedWorktrees(f), 1);
 });
 
@@ -424,7 +437,7 @@ test('only a confirmed non-Git error asks for a repository; unknown failures fai
       return true;
     });
     await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code(rpcCode === 'not_git_worktree' ? 'GIT_REQUIRED' : 'HERDR_RPC'));
-    assert.deepEqual(f.requests.map(request => request.method), ['pane.get', 'worktree.list']);
+    assert.deepEqual(f.requests.map(request => request.method), ['worktree.list']);
   }
 });
 
@@ -437,7 +450,7 @@ test('malformed worktree list responses never mutate', async t => {
       return true;
     });
     await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code('HERDR_PROTOCOL'));
-    assert.equal(f.requests.length, 2);
+    assert.equal(f.requests.length, 1);
   }
 });
 
@@ -516,7 +529,7 @@ test('invalid worktree creation responses never start pi or retry automatically'
       return true;
     });
     await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code('DISPATCH_UNCERTAIN'));
-    assert.deepEqual(f.requests.map(request => request.method), ['pane.get', 'worktree.list', 'worktree.create']);
+    assert.deepEqual(f.requests.map(request => request.method), ['worktree.list', 'worktree.create']);
   }
 });
 
@@ -532,7 +545,7 @@ test('Git failures and malformed commit IDs stop before any creation', async t =
     try {
       process.env.PATH = bin;
       await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code('GIT_PREFLIGHT'));
-      assert.deepEqual(f.requests.map(request => request.method), ['pane.get', 'worktree.list']);
+      assert.deepEqual(f.requests.map(request => request.method), ['worktree.list']);
     } finally { process.env.PATH = saved; }
   }
 });
@@ -567,15 +580,7 @@ test('dispatch validates keys against the configured project and rejects invalid
 });
 
 test('preflight failures create nothing and do not block a later dispatch', async t => {
-  let moved = true;
-  const f = await fixture(t, ({ socket, request, reply }) => {
-    if (!moved) return false;
-    reply(socket, request, { pane: { pane_id: 'w1:p2', workspace_id: 'w2' } });
-    return true;
-  });
-  await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code('ORIGIN_CHANGED'));
-  assertNothingCreated(f);
-  moved = false;
+  const f = await fixture(t);
   await assert.rejects(f.client.dispatch('DATA-1', f.origin, { cwd: join(f.root, 'missing'), ...target }), code('DIRECTORY_REQUIRED'));
   assertNothingCreated(f);
   await f.client.dispatch('DATA-1', f.origin, target);
@@ -776,6 +781,44 @@ test('a hand-made ticket branch in a worktree blocks dispatch', async t => {
   assertNothingCreated(f);
 });
 
+test('a worktree in the middle of a rebase or bisect still belongs to its ticket', async t => {
+  for (const kind of ['merge', 'apply', 'bisect']) {
+    await t.test(kind, async t => {
+      const f = await fixture(t);
+      const hand = join(f.root, 'hand');
+      await git(f, 'worktree', 'add', '-b', 'data-1/fix', hand);
+      const user = ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid'];
+      const change = async (cwd, text) => {
+        await writeFile(join(cwd, 'seed.txt'), text);
+        await exec('git', ['-C', cwd, ...user, 'commit', '--quiet', '-am', 'test: change'], { env: f.gitEnv });
+      };
+      await change(hand, 'theirs\n');
+      await change(f.cwd, 'ours\n');
+      if (kind === 'bisect') {
+        await change(hand, 'more\n');
+        await change(hand, 'most\n');
+        await exec('git', ['-C', hand, 'bisect', 'start', 'HEAD', f.base], { env: f.gitEnv });
+      } else await assert.rejects(exec('git', ['-C', hand, ...user, 'rebase', `--${kind}`, 'main'], { env: f.gitEnv }));
+      assert.equal((await listWorktrees(f.cwd, f.gitEnv)).worktrees[1].branch, undefined, 'Git reports no branch');
+      assert.equal((await f.client.worktrees(f.cwd)).worktrees[1].branch, 'data-1/fix');
+      assert.equal((await f.client.openWorktree('DATA-1', f.cwd)).path, hand);
+      await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code('WORKTREE_EXISTS'));
+      assertNothingCreated(f);
+    });
+  }
+});
+
+test('detached worktrees without a readable branch match no ticket and block no other', async t => {
+  const f = await fixture(t);
+  await git(f, 'worktree', 'add', '--detach', join(f.root, 'detached'));
+  const gone = join(f.root, 'gone');
+  await git(f, 'worktree', 'add', '--detach', gone);
+  await git(f, 'worktree', 'lock', gone);
+  await rm(gone, { recursive: true });
+  assert.deepEqual((await f.client.worktrees(f.cwd)).worktrees.map(item => item.branch), ['main', undefined, undefined]);
+  await f.client.dispatch('DATA-1', f.origin, target);
+});
+
 test('a rejected creation that made nothing does not block the next dispatch', async t => {
   let rejected = false;
   const f = await fixture(t, ({ socket, request }) => {
@@ -862,13 +905,15 @@ async function openFixture(t, worktrees, respond = value => value) {
   return f;
 }
 
-test('openWorktree focuses a single match, already open or not, and starts no agent', async t => {
+test('openWorktree focuses a single match, labels only a new workspace, and starts no agent', async t => {
   for (const already_open of [false, true]) {
-    const f = await openFixture(t, [{ path: '/tmp/main', branch: 'main' }, { path: '/tmp/one', branch: 'DATA-1/slug' }],
+    const f = await openFixture(t, [{ path: '/tmp/main', branch: 'main' },
+      { path: '/tmp/one', branch: 'DATA-1/slug', ...(already_open ? { open_workspace_id: 'w5' } : {}) }],
       value => ({ ...value, already_open }));
-    assert.deepEqual(await f.client.openWorktree('DATA-1', f.cwd), { key: 'DATA-1', path: '/tmp/one', branch: 'DATA-1/slug', workspace_id: 'w5' });
+    assert.deepEqual(await f.client.openWorktree('DATA-1', f.cwd, 'Fix\n the loader'), { key: 'DATA-1', path: '/tmp/one', branch: 'DATA-1/slug', workspace_id: 'w5' });
     assert.deepEqual(methods(f), ['worktree.list', 'worktree.open']);
-    assert.deepEqual(f.requests[1].params, { cwd: f.cwd, path: '/tmp/one', focus: true });
+    assert.deepEqual(f.requests[1].params, { cwd: f.cwd, path: '/tmp/one', focus: true,
+      ...(already_open ? {} : { label: 'DATA-1 - Fix the loader' }) });
   }
 });
 

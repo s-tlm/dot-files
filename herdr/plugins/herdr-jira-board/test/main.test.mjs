@@ -131,8 +131,8 @@ for (const scenario of [
           if(list==='THROW')throw Error('Git broke');
           return {source:{},worktrees:list};
         }
-        async openWorktree(key,cwd){
-          event('openWorktree',{key,cwd});
+        async openWorktree(key,cwd,title){
+          event('openWorktree',{key,cwd,title});
           if(config.fail==='openWorktree')throw Error('Cannot choose a worktree');
           return config.opened?{key,path:cwd,branch:'feat/data-1',workspace_id:'w2'}:null;
         }
@@ -242,7 +242,7 @@ for (const scenario of [
     for (const event of events.filter(e => e.name === 'worktrees')) assert.deepEqual(event.value, { cwd: dir, timeout: 5000 });
     if (scenario.marks) assert.deepEqual(boards.map(board => board.state.marks), scenario.marks);
     if (scenario.opened) {
-      assert.deepEqual(events.filter(e => e.name === 'openWorktree').map(e => e.value), [{ key: 'DATA-1', cwd: dir }]);
+      assert.deepEqual(events.filter(e => e.name === 'openWorktree').map(e => e.value), [{ key: 'DATA-1', cwd: dir, title: 'Ticket' }]);
       assert.equal(events.filter(e => e.name === 'scope').length, 0);
     }
     if (scenario.closes) {

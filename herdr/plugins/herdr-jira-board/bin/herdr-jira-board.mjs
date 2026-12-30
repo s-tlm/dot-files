@@ -127,14 +127,14 @@ async function main() {
           const current = board().issues;
           if (!key || !current.some(i => i.key === key)) continue;
           if (action.action === 'd') {
+            const title = current.find(i => i.key === key)?.fields?.summary;
             // An existing worktree starts no new work, so it needs no scope check.
-            if (await herdr.openWorktree(key, origin.focused_pane_cwd)) break;
+            if (await herdr.openWorktree(key, origin.focused_pane_cwd, title)) break;
             process.stderr.write(`${key}: checking scope and starting peon...\n`);
             try {
               await jira.assertScope(key);
               const { branch } = await herdr.dispatch(key, origin, {
-                cwd: origin.focused_pane_cwd, site: config.site, project: config.project,
-                title: current.find(i => i.key === key)?.fields?.summary,
+                cwd: origin.focused_pane_cwd, site: config.site, project: config.project, title,
               });
               state.notice = `${key}: peon started in ${branch} (Herdr worktree). Plan approval is still required.`;
             } finally {

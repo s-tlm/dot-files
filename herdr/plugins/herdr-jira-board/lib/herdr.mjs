@@ -1,7 +1,7 @@
 import { connect } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { stat, realpath, access } from 'node:fs/promises';
+import { stat, realpath, access, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -41,6 +41,29 @@ export async function validateDirectory(cwd) {
   } catch (cause) {
     throw failure('DIRECTORY_REQUIRED', 'The originating directory is missing or inaccessible. Reopen the board from an accessible directory.', cause);
   }
+}
+
+const git = (cwd, ...args) => exec('git', ['-C', cwd, ...args], {
+  timeout: 5_000, maxBuffer: 4096,
+  env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))),
+});
+
+// Git detaches HEAD during a rebase or bisect, so Herdr reports no branch. Git's own state files name the one it returns to.
+async function interruptedBranch(path) {
+  try {
+    const gitDir = (await git(path, 'rev-parse', '--absolute-git-dir')).stdout.trim();
+    for (const file of ['rebase-merge/head-name', 'rebase-apply/head-name', 'BISECT_START']) {
+      const name = await readFile(join(gitDir, file), 'utf8').catch(cause => { if (cause.code === 'ENOENT') return null; throw cause; });
+      if (name) return name.trim().replace(/^refs\/heads\//, '');
+    }
+  } catch { /* One unreadable checkout must not block every other ticket, so it stays without a branch. */ }
+  return undefined;
+}
+
+// Ticket summaries are untrusted; keep the workspace label to one plain line.
+function workspaceLabel(key, title) {
+  const summary = safeText(title).replace(/\s+/g, ' ').trim();
+  return summary ? `${key} - ${summary}` : key;
 }
 
 export function matchWorktrees(worktrees, key) {
@@ -139,10 +162,12 @@ export class Herdr {
       || !Array.isArray(listed.worktrees) || !listed.worktrees.every(item => directory(item?.path))) {
       throw failure('HERDR_PROTOCOL', 'Herdr returned an invalid worktree list.');
     }
-    return { source: listed.source.source_checkout_path, worktrees: listed.worktrees };
+    const worktrees = await Promise.all(listed.worktrees.map(async item =>
+      (item.is_detached === true && item.is_prunable !== true ? { ...item, branch: await interruptedBranch(item.path) } : item)));
+    return { source: listed.source.source_checkout_path, worktrees };
   }
 
-  async openWorktree(key, cwd) {
+  async openWorktree(key, cwd, title) {
     const listed = await this.worktrees(cwd);
     const matches = matchWorktrees(listed?.worktrees, key);
     if (!matches.length) return null;
@@ -154,7 +179,11 @@ export class Herdr {
     if (match.is_prunable === true) {
       throw failure('WORKTREE_MISSING', `The checkout folder at ${path} is gone. Run git worktree prune, then retry.`);
     }
-    const opened = await this.request('worktree.open', { cwd: listed.source, path: match.path, focus: true });
+    const opened = await this.request('worktree.open', {
+      cwd: listed.source, path: match.path, focus: true,
+      // Herdr renames an open workspace too, so label only one that this call creates.
+      ...(match.open_workspace_id ? {} : { label: workspaceLabel(key, title) }),
+    });
     const workspace_id = opened?.workspace?.workspace_id;
     if (opened?.type !== 'worktree_opened' || !identifier(workspace_id) || opened.worktree?.path !== match.path) {
       throw failure('HERDR_PROTOCOL', 'Herdr did not open the requested worktree.');
@@ -173,55 +202,42 @@ export class Herdr {
     if (typeof key !== 'string' || !new RegExp(`^${project}-[1-9][0-9]*$`).test(key)) {
       throw failure('INVALID_KEY', `Choose a valid ${project} ticket key.`);
     }
-    // Ticket summaries are untrusted; keep the workspace label to one plain line.
-    const summary = safeText(title).replace(/\s+/g, ' ').trim();
-    const label = summary ? `${key} - ${summary}` : key;
-    let mutated = false;
-    let stage = 'preflight';
-    const name = `jira-${randomUUID().replaceAll('-', '').slice(0, 27)}`;
-    const gitOptions = {
-      timeout: 5_000, maxBuffer: 4096,
-      env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))),
-    };
+    cwd = await validateDirectory(cwd);
+    const listed = await this.worktrees(cwd);
+    if (!listed) throw failure('GIT_REQUIRED', 'Dispatch needs a Git repository. Open the board from a Git repository, then retry.');
+    // A worktree can appear after the caller's openWorktree check.
+    const matches = matchWorktrees(listed.worktrees, key);
+    if (matches.length) {
+      throw failure('WORKTREE_EXISTS', `${key} already has a worktree at ${matches.map(item => safeText(item.path)).join(', ')}. Open it in Herdr instead.`);
+    }
+    const source = await validateDirectory(listed.source);
+    const branch = `feat/${key.toLowerCase()}`;
+    // For commands where exit code 1 means "no", not failure.
+    const probe = (...args) => git(cwd, ...args).catch(cause => { if (cause.code === 1) return null; throw cause; });
+    let base, tip;
     try {
-      const current = await this.request('pane.get', { pane_id: origin.focused_pane_id });
-      if (current?.pane?.pane_id !== origin.focused_pane_id || current.pane.workspace_id !== origin.workspace_id) {
-        throw failure('ORIGIN_CHANGED', 'The captured pane is missing or has moved to another workspace.');
+      base = (await git(cwd, 'rev-parse', '--verify', 'HEAD^{commit}')).stdout.trim();
+      if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) throw new Error('Invalid commit ID.');
+      tip = (await probe('rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`))?.stdout.trim();
+      if (tip && tip !== base && !await probe('merge-base', '--is-ancestor', tip, base)) {
+        throw failure('WORKTREE_EXISTS', `${branch} has commits that aren't in HEAD. Inspect it, then delete it with git branch -D if it isn't needed.`);
       }
-      cwd = await validateDirectory(cwd);
-      const listed = await this.worktrees(cwd);
-      if (!listed) throw failure('GIT_REQUIRED', 'Dispatch needs a Git repository. Open the board from a Git repository, then retry.');
-      // A worktree can appear after the caller's openWorktree check.
-      const matches = matchWorktrees(listed.worktrees, key);
-      if (matches.length) {
-        throw failure('WORKTREE_EXISTS', `${key} already has a worktree at ${matches.map(item => safeText(item.path)).join(', ')}. Open it in Herdr instead.`);
-      }
-      const source = await validateDirectory(listed.source);
-      const branch = `feat/${key.toLowerCase()}`;
-      const git = (...args) => exec('git', ['-C', cwd, ...args], gitOptions);
-      // For commands where exit code 1 means "no", not failure.
-      const probe = (...args) => git(...args).catch(cause => { if (cause.code === 1) return null; throw cause; });
-      let base;
-      try {
-        base = (await git('rev-parse', '--verify', 'HEAD^{commit}')).stdout.trim();
-        if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) throw new Error('Invalid commit ID.');
-        const tip = (await probe('rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`))?.stdout.trim();
-        // A branch at HEAD stays: a timed-out creation may still be using it.
-        if (tip && tip !== base) {
-          if (!await probe('merge-base', '--is-ancestor', tip, base)) {
-            throw failure('WORKTREE_EXISTS', `${branch} has commits that aren't in HEAD. Inspect it, then delete it with git branch -D if it isn't needed.`);
-          }
-          // Herdr checks out an existing branch instead of creating it, so drop a stale one to start from HEAD.
-          await git('branch', '-D', '--', branch);
-        }
-      } catch (cause) {
-        if (cause.code === 'WORKTREE_EXISTS') throw cause;
-        throw failure('GIT_PREFLIGHT', 'Git needs an accessible committed HEAD before worktree dispatch. Check repository permissions and trust.', cause);
-      }
-      mutated = true;
-      stage = 'worktree';
+    } catch (cause) {
+      if (cause.code === 'WORKTREE_EXISTS') throw cause;
+      throw failure('GIT_PREFLIGHT', 'Git needs an accessible committed HEAD before worktree dispatch. Check repository permissions and trust.', cause);
+    }
+    // Herdr checks out an existing branch instead of creating it, so drop a stale one to start from HEAD.
+    // A branch at HEAD stays: a timed-out creation may still be using it.
+    if (tip && tip !== base) {
+      await git(cwd, 'branch', '-D', '--', branch).catch(cause => {
+        throw failure('BRANCH_DELETE', `Couldn't delete the old branch ${branch}. Check whether a worktree is using it, then retry.`, cause);
+      });
+    }
+    const name = `jira-${randomUUID().replaceAll('-', '').slice(0, 27)}`;
+    let stage = 'worktree';
+    try {
       // shortcut: Herdr has no create-only branch flag; use one when available to close this preflight race.
-      const created = await this.request('worktree.create', { cwd: source, branch, base, label, focus: false });
+      const created = await this.request('worktree.create', { cwd: source, branch, base, label: workspaceLabel(key, title), focus: false });
       const workspace_id = created?.workspace?.workspace_id;
       const pane_id = created?.root_pane?.pane_id;
       if (created?.type !== 'worktree_created' || !identifier(workspace_id) || workspace_id === origin.workspace_id
@@ -237,7 +253,7 @@ export class Herdr {
       if (checkout === source || checkout !== await validateDirectory(created.root_pane.cwd)) {
         throw failure('HERDR_PROTOCOL', 'Herdr returned an unexpected worktree directory.');
       }
-      const { stdout } = await exec('git', ['-C', checkout, 'rev-parse', '--verify', 'HEAD^{commit}'], gitOptions);
+      const { stdout } = await git(checkout, 'rev-parse', '--verify', 'HEAD^{commit}');
       if (stdout.trim() !== base) throw failure('HERDR_PROTOCOL', 'The new worktree does not match the requested commit.');
       const deadline = Date.now() + Math.min(this.timeout, 30_000);
       for (;;) {
@@ -268,7 +284,6 @@ export class Herdr {
       });
       return { key, name, pane_id, workspace_id, branch };
     } catch (cause) {
-      if (!mutated) throw cause;
       const reason = cause.code === 'SHELL_NOT_READY' ? 'shell not ready' : cause.rpcCode;
       throw failure('DISPATCH_UNCERTAIN', `Dispatch stopped at ${stage}${reason ? ` (${reason})` : ''}; delivery may be uncertain. Nothing is resent automatically. Press d again to open the worktree if Herdr created one.`, cause);
     }

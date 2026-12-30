@@ -86,7 +86,7 @@ If there are no active sprints or more than one, the browser shows an explicit e
 
 The search bar and footer span the full pane, with thin separators and muted key-label hints matching herdr-bar. The table has aligned **Ticket ID**, **Created**, **Name**, **Status** and **Assignee** headers. **Created** shows the ticket's creation date as `YYYY-MM-DD`, in Jira's time zone. **Name** shows the Jira summary. The sorted column's heading shows `▼`. Long values use an ellipsis without shifting adjacent columns; actions always use the original ticket key.
 
-A `●` before a ticket's status means that a worktree of the repository you opened the board from has a branch containing its key, such as `feat/data-123` or `data-123/fix-loader`. This includes worktrees you made by hand. Matching ignores case and uses whole numbers, so `DATA-12` doesn't match `data-123`. The pending (`◌`) and uncertain (`!`) [write markers](#update-jira) take priority over `●`. Outside a Git repository, the board shows no markers and no alert. The markers load when the board opens, when you press `r` and after a dispatch. If the worktree list can't load, the board shows an alert and keeps working.
+A `●` before a ticket's status means that a worktree of the repository you opened the board from has a branch containing its key, such as `feat/data-123` or `data-123/fix-loader`. This includes worktrees you made by hand. Matching ignores case and uses whole numbers, so `DATA-12` doesn't match `data-123`. A worktree in the middle of a rebase or bisect counts as being on the branch it returns to. The pending (`◌`) and uncertain (`!`) [write markers](#update-jira) take priority over `●`. Outside a Git repository, the board shows no markers and no alert. The markers load when the board opens, when you press `r` and after a dispatch. If the worktree list can't load, the board shows an alert and keeps working.
 
 Colours show each ticket's state and age. They use Catppuccin Mocha 24-bit colours, matching the Herdr theme:
 
@@ -140,7 +140,7 @@ The ticket's worktree and its branch name are the only dispatch state. What `d` 
 
 ### Open an existing worktree
 
-If the ticket has a worktree, `d` opens or focuses it in Herdr and closes the board. It doesn't start an agent, send a prompt or check Jira. If several worktrees match, the board uses the one on `feat/<project>-<number>`. If none of them is on that branch, it lists their paths and stops. If you deleted the checkout folder by hand, the board stops and tells you to run `git worktree prune`.
+If the ticket has a worktree, `d` opens or focuses it in Herdr and closes the board. It doesn't start an agent, send a prompt or check Jira. A newly opened workspace gets the same `<ticket key> - <summary>` name as a dispatch, and one that's already open keeps its name. If several worktrees match, the board uses the one on `feat/<project>-<number>`. If none of them is on that branch, it lists their paths and stops. If you deleted the checkout folder by hand, the board stops and tells you to run `git worktree prune`.
 
 ### Start a new dispatch
 
@@ -149,7 +149,7 @@ If the ticket has no worktree, the board checks the ticket's Jira scope. Herdr t
 If `feat/<project>-<number>` already exists without a worktree, what happens depends on its commits:
 
 - **Same commit as `HEAD`:** dispatch reuses the branch.
-- **Behind `HEAD`:** dispatch deletes the branch and creates it again from `HEAD`.
+- **Behind `HEAD`:** dispatch deletes the branch and creates it again from `HEAD`. If Git refuses the delete, dispatch stops.
 - **Commits that aren't in `HEAD`:** dispatch stops. Inspect the branch, then delete it with `git branch -D` if you don't need it. A squash-merged branch falls into this case.
 
 Dispatch needs a Git repository, and outside one it stops with an error. For other work, start pi yourself and run `/peon <ticket key>`. A bare repository works if its `HEAD` resolves to a commit; an unborn repository doesn't.
