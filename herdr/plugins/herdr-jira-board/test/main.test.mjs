@@ -41,11 +41,29 @@ for (const scenario of [
   { name: 'a saved view restores the preview, sort and assignee but not the query or selection', action: 'r', answers: [], writes: [],
     view: { sort: 'name', previewHidden: true, assignee: 'unassigned', query: 'old', selected: 'DATA-2' } },
   { name: 'choosing an assignee saves the view', action: 'a', answers: ['unassigned'], writes: [], savedView: { sort: 'created', previewHidden: false, assignee: 'unassigned' } },
-  { name: 'dispatch uses the originating directory without a picker and rechecks scope', action: 'd', answers: [], writes: ['dispatch'] },
+  { name: 'dispatch uses the originating directory without a picker and rechecks scope', action: 'd', answers: [], branch: 'feat/data-1-dispatch', writes: ['dispatch'] },
   { name: 'worktree dispatch reports its Herdr branch', action: 'd', answers: [], branch: 'feat/data-1', writes: ['dispatch'] },
   { name: 'stale ticket cannot dispatch', action: 'd', answers: [], fail: 'scope', writes: [] },
   { name: 'o opens the highlighted ticket in the browser without writing', action: 'o', answers: [], writes: [] },
   { name: 'a failed browser launch shows an alert', action: 'o', answers: [], fail: 'browser', writes: [] },
+  { name: 'a ticket with a worktree is marked on the first board', action: 'a', answers: ['all'], writes: [], worktreeLists: [[{ branch: 'feat/data-1' }]],
+    marks: [{ 'DATA-1': 'worktree' }, { 'DATA-1': 'worktree' }], savedView: { sort: 'created', previewHidden: false, assignee: 'all' } },
+  { name: 'a pending write outranks the worktree mark', slowPoints: true, writes: ['points'], worktreeLists: [[{ branch: 'feat/data-1' }]],
+    marks: [{ 'DATA-1': 'worktree' }, { 'DATA-1': 'pending' }], queue: [browse('e'), choice('ticket'), choice('3'), choice('submit'), null] },
+  { name: 'd on a ticket with a worktree opens it and closes the board', action: 'd', answers: [], writes: [], opened: true, closes: true,
+    worktreeLists: [[{ branch: 'feat/data-1' }]] },
+  { name: 'd on a ticket with a worktree still waits for a pending write', slowPoints: true, writes: ['points'], opened: true,
+    queue: [browse('e'), choice('ticket'), choice('3'), choice('submit'), browse('d')] },
+  { name: 'a worktree that cannot open shows an alert and starts nothing', action: 'd', answers: [], fail: 'openWorktree', writes: [] },
+  { name: 'a failed worktree list shows an alert and still opens the board', action: 'o', answers: [], writes: [], worktreeLists: ['THROW'] },
+  { name: 'r reloads the worktree markers into the open board', action: 'r', answers: [], stays: true, writes: [],
+    worktreeLists: [[], [{ branch: 'feat/data-1' }]] },
+  { name: 'a successful dispatch reloads the worktree markers', action: 'd', answers: [], branch: 'feat/data-1', writes: ['dispatch'],
+    worktreeLists: [[], [{ branch: 'feat/data-1' }]], marks: [{}, { 'DATA-1': 'worktree' }] },
+  { name: 'a failed dispatch reloads the worktree markers', action: 'd', answers: [], fail: 'dispatch', writes: ['dispatch'],
+    worktreeLists: [[], [{ branch: 'feat/data-1' }]], marks: [{}, { 'DATA-1': 'worktree' }] },
+  { name: 'a failed reload keeps the previous worktree markers', action: 'd', answers: [], fail: 'reload', branch: 'feat/data-1', writes: ['dispatch'],
+    worktreeLists: [[{ branch: 'feat/data-2' }], 'THROW'], marks: [{ 'DATA-2': 'worktree' }, { 'DATA-2': 'worktree' }] },
 ]) test(`controller: ${scenario.name}`, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'jira-controller-test-'));
   const log = join(dir, 'events.jsonl');
@@ -73,7 +91,7 @@ for (const scenario of [
         // Stands in for pi-tui's close delay, when the view is already disposed.
         if(config.closeDelay)await new Promise(resolve=>setTimeout(resolve,config.closeDelay));
         // The final board stays open until the background write settles in place.
-        if(config.live&&answer==null)await new Promise(resolve=>{
+        if((config.live||config.stays)&&answer==null)await new Promise(resolve=>{
           options.onOpen?.({update(value){event('update',{...value,drafts:readDrafts()});if(!value.pending)resolve()}});
           setTimeout(resolve,3000);
         });
@@ -99,9 +117,27 @@ for (const scenario of [
       }`,
     'herdr.mjs': `${common}
       export const captureOrigin=(env=process.env)=>JSON.parse(env.HERDR_PLUGIN_CONTEXT_JSON);
+      export const matchWorktrees=(list,key)=>(list??[]).filter(w=>w.branch.includes(key.toLowerCase()));
       export class Herdr {
+        lists=0;
+        async worktrees(cwd,timeout){
+          event('worktrees',{cwd,timeout});
+          const index=this.lists++;
+          // A slow reload exposes a redraw that doesn't wait for it.
+          if(index)await new Promise(resolve=>setTimeout(resolve,50));
+          const lists=config.worktreeLists;
+          if(!lists)return null;
+          const list=lists[Math.min(index,lists.length-1)];
+          if(list==='THROW')throw Error('Git broke');
+          return {source:{},worktrees:list};
+        }
+        async openWorktree(key,cwd,title){
+          event('openWorktree',{key,cwd,title});
+          if(config.fail==='openWorktree')throw Error('Cannot choose a worktree');
+          return config.opened?{key,path:cwd,branch:'feat/data-1',workspace_id:'w2'}:null;
+        }
         async open(origin){event('open',origin)}
-        async dispatch(key,origin,{cwd,site,project,...rest}){event('dispatch',{key,origin,cwd,site,project,rest});return {branch:config.branch}}
+        async dispatch(key,origin,{cwd,site,project,...rest}){event('dispatch',{key,origin,cwd,site,project,rest});if(config.fail==='dispatch')throw Error('Dispatch failed');return {branch:config.branch}}
       }`,
   };
   const loader = join(dir, 'loader.mjs');
@@ -171,9 +207,12 @@ for (const scenario of [
       return;
     }
     const lastBrowser = events.filter(e => e.name === 'board').at(-1).value;
-    assert.equal(lastBrowser.state.query, 'query');
-    assert.equal(lastBrowser.state.selected, 'DATA-1');
-    assert.equal(lastBrowser.state.sort, 'created');
+    // A board that closes on its first action never gets the query or selection back.
+    if (!scenario.closes) {
+      assert.equal(lastBrowser.state.query, 'query');
+      assert.equal(lastBrowser.state.selected, 'DATA-1');
+      assert.equal(lastBrowser.state.sort, 'created');
+    }
     assert.deepEqual(lastBrowser.issues.map(issue => issue.key), ['DATA-2', 'DATA-1']);
     assert.doesNotMatch(lastBrowser.state.header, /\/:search|a:assignee|Shift\+arrows/);
     if (scenario.answers?.[0] === 'comment') assert.deepEqual(lastBrowser.drafts, ['First line\nSecond line\n']);
@@ -184,7 +223,7 @@ for (const scenario of [
       assert.equal(boards[2].issues.find(i => i.key === 'DATA-1').fields.points, undefined, 'the rejected change is rolled back');
       assert.match(boards[2].state.alert, /DATA-1: story points change failed, so the board shows the previous value\. Jira HTTP 400/);
     }
-    if (scenario.slowPoints) assert.ok(events.findIndex(e => e.name === 'points') < events.findIndex(e => e.name === 'transitions'));
+    if (scenario.slowPoints && scenario.writes.includes('transition')) assert.ok(events.findIndex(e => e.name === 'points') < events.findIndex(e => e.name === 'transitions'));
     if (scenario.live && scenario.answers?.[0] === 'comment') {
       assert.deepEqual([lastBrowser.state.marks, lastBrowser.state.pending], [{ 'DATA-1': 'pending' }, 1]);
       const settled = events.filter(e => e.name === 'update').at(-1).value;
@@ -198,6 +237,35 @@ for (const scenario of [
       assert.deepEqual([settled.marks, settled.pending, settled.alert], [{}, 0, '']);
       assert.match(settled.header, /DATA-1: status change confirmed\./);
       assert.deepEqual(events.filter(e => ['transition', 'issue'].includes(e.name)).map(e => [e.name, e.value]), [['transition', '21'], ['issue', 'DATA-1']]);
+    }
+    const boards = events.filter(e => e.name === 'board').map(e => e.value);
+    for (const event of events.filter(e => e.name === 'worktrees')) assert.deepEqual(event.value, { cwd: dir, timeout: 5000 });
+    if (scenario.marks) assert.deepEqual(boards.map(board => board.state.marks), scenario.marks);
+    if (scenario.opened) {
+      assert.deepEqual(events.filter(e => e.name === 'openWorktree').map(e => e.value), [{ key: 'DATA-1', cwd: dir, title: 'Ticket' }]);
+      assert.equal(events.filter(e => e.name === 'scope').length, 0);
+    }
+    if (scenario.closes) {
+      assert.equal(boards.length, 1);
+      assert.deepEqual(boards[0].state.marks, { 'DATA-1': 'worktree' });
+    }
+    if (scenario.opened && scenario.slowPoints) {
+      assert.equal(boards.length, 2);
+      assert.match(result.stderr, /Waiting for 1 Jira update to finish/);
+      assert.ok(events.some(e => e.name === 'points'));
+    }
+    if (scenario.fail === 'openWorktree') {
+      assert.equal(boards.length, 2);
+      assert.equal(lastBrowser.state.alert, 'Cannot choose a worktree');
+      assert.equal(events.filter(e => e.name === 'scope').length, 0);
+    }
+    if (scenario.fail === 'dispatch') assert.equal(lastBrowser.state.alert, 'Dispatch failed');
+    if (scenario.worktreeLists?.includes('THROW')) {
+      assert.equal(boards.filter(board => board.state.alert === 'Worktree markers are unavailable. Git broke').length, 1);
+    }
+    if (scenario.stays) {
+      assert.deepEqual(boards.map(board => board.state.marks), [{}, {}]);
+      assert.deepEqual(events.filter(e => e.name === 'update').at(-1).value.marks, { 'DATA-1': 'worktree' });
     }
     if (scenario.fail === 'scope') assert.ok(lastBrowser.state.alert.includes('left the active scope'));
     if (scenario.fail === 'browser') assert.ok(lastBrowser.state.alert.includes('DATA-1: could not open the ticket in your browser.'));
