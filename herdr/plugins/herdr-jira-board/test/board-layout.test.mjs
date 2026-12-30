@@ -264,3 +264,17 @@ test('truncated cells keep the Done dim and the selection background across the 
   }
   assert.ok(lines[6].indexOf('\x1b[22m') > lines[6].indexOf('Done'), 'the dim ends after the Status cell');
 });
+
+test('marks a dispatched ticket in the Status column without changing its width, colour or Done dimming', () => {
+  const issues = [issue(1, { status: status('Review', 'new') }), issue(2, { status: status('Done', 'done') })];
+  const marks = { 'DATA-1': 'worktree', 'DATA-2': 'worktree' };
+  const before = frame(120, 15, { issues, colour: true });
+  const marked = frame(120, 15, { issues, marks, colour: true });
+  assert.ok(marked.lines[5].includes(`${rgb('#cba6f7')}● Review`));
+  assert.ok(marked.lines[6].includes(`${rgb('#a6e3a1')}● Done`));
+  assert.deepEqual([5, 6].map(row => visibleWidth(marked.lines[row])), [5, 6].map(row => visibleWidth(before.lines[row])));
+  assert.equal(marked.text[5].lastIndexOf('│'), before.text[5].lastIndexOf('│'));
+  assert.ok(marked.lines[6].includes('\x1b[2m'));
+  assert.ok(!marked.lines[5].includes('\x1b[2m'));
+  assert.match(frame(120, 15, { issues, marks, colour: false }).lines[5], /● Review/);
+});

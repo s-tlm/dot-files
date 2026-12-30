@@ -6,7 +6,7 @@ import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { Herdr, captureOrigin, validateDirectory } from '../lib/herdr.mjs';
+import { Herdr, captureOrigin, validateDirectory, matchWorktrees } from '../lib/herdr.mjs';
 import { site, project } from './fixtures.mjs';
 
 const target = { site, project };
@@ -14,11 +14,31 @@ const target = { site, project };
 const exec = promisify(execFile);
 const origin = cwd => ({ workspace_id: 'w1', focused_pane_id: 'w1:p2', focused_pane_cwd: cwd, tab_id: 'w1:t1' });
 const code = expected => error => error.code === expected;
+const count = (f, method) => f.requests.filter(request => request.method === method).length;
+const methods = f => f.requests.map(request => request.method);
+const git = async (f, ...args) => (await exec('git', ['-C', f.cwd, ...args], { env: f.gitEnv })).stdout.trim();
+const commit = f => git(f, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--quiet', '--allow-empty', '-m', 'test: advance');
+const linkedWorktrees = async f => (await git(f, 'worktree', 'list', '--porcelain')).split('\n\n').length;
+const assertNothingCreated = f => assert.ok(!f.requests.some(request => ['worktree.create', 'pane.split', 'agent.start'].includes(request.method)));
 
-async function fixture(t, handler, { git = false } = {}) {
+async function listWorktrees(cwd, env) {
+  const { stdout } = await exec('git', ['-C', cwd, 'worktree', 'list', '--porcelain'], { env });
+  const worktrees = stdout.trim().split('\n\n').map((block, index) => {
+    const fields = Object.fromEntries(block.split('\n').map(line => {
+      const [name, ...value] = line.split(' ');
+      return [name, value.join(' ')];
+    }));
+    return {
+      path: fields.worktree, branch: fields.branch?.replace('refs/heads/', ''),
+      is_bare: 'bare' in fields, is_detached: 'detached' in fields, is_prunable: 'prunable' in fields, is_linked_worktree: index > 0,
+    };
+  });
+  return { type: 'worktree_list', source: { source_checkout_path: worktrees[0].path }, worktrees };
+}
+
+async function fixture(t, handler, { git = true } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'hj-')));
   const socketPath = join(root, 'rpc.sock');
-  const stateDir = join(root, 'state');
   const cwd = join(root, `repo with 'quotes' $() ; spaces`);
   await mkdir(cwd);
   const gitEnv = { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', GIT_TEMPLATE_DIR: '' };
@@ -37,6 +57,8 @@ async function fixture(t, handler, { git = false } = {}) {
   const requests = [];
   const sockets = new Set();
   const reply = (socket, request, result) => socket.end(JSON.stringify({ id: request.id, result }) + '\n');
+  const reject = (socket, request, code) => socket.end(JSON.stringify({ id: request.id, error: { code, message: 'private failure' } }) + '\n');
+  let creating = Promise.resolve();
   const server = createServer(socket => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
@@ -51,27 +73,36 @@ async function fixture(t, handler, { git = false } = {}) {
       assert.deepEqual(Object.keys(request).sort(), ['id', 'method', 'params']);
       if (await handler?.({ socket, request, reply }) === true) return;
       if (request.method === 'worktree.list') {
-        if (!git) socket.end(JSON.stringify({ id: request.id, error: { code: 'not_git_worktree', message: 'Not a Git directory' } }) + '\n');
-        else reply(socket, request, { type: 'worktree_list', source: { source_checkout_path: cwd }, worktrees: [] });
+        await listWorktrees(request.params.cwd, gitEnv).then(result => reply(socket, request, result), () => reject(socket, request, 'not_git_worktree'));
+        return;
+      }
+      if (request.method === 'worktree.open') {
+        reply(socket, request, {
+          type: 'worktree_opened', already_open: false, workspace: { workspace_id: 'w2' },
+          worktree: { path: request.params.path, open_workspace_id: 'w2' },
+        });
         return;
       }
       if (request.method === 'worktree.create') {
         const { cwd: source, branch, base } = request.params;
-        const existing = await exec('git', ['-C', source, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`], { env: gitEnv }).then(() => true, () => false);
-        await exec('git', ['-C', source, 'worktree', 'add', ...(existing ? [checkout, branch] : ['-b', branch, checkout, base])], { env: gitEnv });
-        reply(socket, request, {
+        // One creation at a time, so a concurrent second one meets Git's refusal deterministically.
+        const added = creating.then(async () => {
+          const existing = await exec('git', ['-C', source, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`], { env: gitEnv }).then(() => true, () => false);
+          await exec('git', ['-C', source, 'worktree', 'add', ...(existing ? [checkout, branch] : ['-b', branch, checkout, base])], { env: gitEnv });
+        });
+        creating = added.catch(() => {});
+        await added.then(() => reply(socket, request, {
           type: 'worktree_created', workspace: { workspace_id: 'w2' },
           tab: { tab_id: 'w2:t1', workspace_id: 'w2' },
           root_pane: { pane_id: 'w2:p1', workspace_id: 'w2', tab_id: 'w2:t1', cwd: checkout },
           worktree: { path: checkout, branch, is_linked_worktree: true, open_workspace_id: 'w2' },
-        });
+        }), () => reject(socket, request, 'worktree_create_failed'));
         return;
       }
       const result = request.method === 'pane.get'
-        ? { pane: { pane_id: request.params.pane_id, workspace_id: 'w1' } }
-        : request.method === 'pane.split' ? { pane: { pane_id: 'w1:p3' } }
-          : request.method === 'agent.get' ? { agent: { interactive_ready: true, agent_status: 'idle', pane_id: git ? 'w2:p1' : 'w1:p3', workspace_id: git ? 'w2' : 'w1' } }
-            : { agent: { launch_pending: true, agent_status: 'unknown' } };
+        ? { pane: { pane_id: request.params.pane_id, workspace_id: request.params.pane_id.split(':')[0] } }
+        : request.method === 'agent.get' ? { agent: { interactive_ready: true, agent_status: 'idle', pane_id: 'w2:p1', workspace_id: 'w2' } }
+          : { agent: { launch_pending: true, agent_status: 'unknown' } };
       reply(socket, request, result);
     });
   });
@@ -84,8 +115,8 @@ async function fixture(t, handler, { git = false } = {}) {
     await new Promise(resolve => server.close(resolve));
     await rm(root, { recursive: true, force: true });
   });
-  const options = { socketPath, stateDir, timeout: 1_000 };
-  return { root, cwd, checkout, base, gitEnv, stateDir, requests, options, client: new Herdr(options), origin: origin(cwd) };
+  const options = { socketPath, timeout: 1_000 };
+  return { root, cwd, checkout, base, gitEnv, requests, options, client: new Herdr(options), origin: origin(cwd) };
 }
 
 test('captureOrigin keeps only validated immutable launch context', () => {
@@ -104,16 +135,14 @@ test('captureOrigin keeps only validated immutable launch context', () => {
 });
 
 test('constructor uses XDG socket fallback only when the socket variable is absent', () => {
-  const names = ['HERDR_SOCKET_PATH', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME'];
+  const names = ['HERDR_SOCKET_PATH', 'XDG_CONFIG_HOME'];
   const saved = Object.fromEntries(names.map(name => [name, process.env[name]]));
   try {
     delete process.env.HERDR_SOCKET_PATH;
     delete process.env.XDG_CONFIG_HOME;
     assert.equal(new Herdr().socketPath, join(homedir(), '.config/herdr/herdr.sock'));
     process.env.XDG_CONFIG_HOME = '/tmp/herdr-config';
-    process.env.XDG_STATE_HOME = '/tmp/herdr-state';
     assert.equal(new Herdr().socketPath, '/tmp/herdr-config/herdr/herdr.sock');
-    assert.equal(new Herdr().stateDir, '/tmp/herdr-state/herdr-jira-board');
     process.env.HERDR_SOCKET_PATH = '/tmp/explicit.sock';
     assert.equal(new Herdr().socketPath, '/tmp/explicit.sock');
     process.env.HERDR_SOCKET_PATH = '';
@@ -122,7 +151,6 @@ test('constructor uses XDG socket fallback only when the socket variable is abse
     for (const timeout of [0, -1, NaN, 1.2, Infinity, 2 ** 31]) {
       assert.throws(() => new Herdr({ socketPath: '/tmp/test.sock', timeout }), code('INVALID_TIMEOUT'));
     }
-    assert.throws(() => new Herdr({ socketPath: '/tmp/test.sock', stateDir: 'relative' }), code('INVALID_STATE'));
   } finally {
     for (const name of names) {
       if (saved[name] === undefined) delete process.env[name];
@@ -131,12 +159,13 @@ test('constructor uses XDG socket fallback only when the socket variable is abse
   }
 });
 
-test('dispatch reservations distinguish workspaces on separate Herdr sockets', async t => {
+test('separate repositories on separate Herdr sockets dispatch the same ticket independently', async t => {
   const first = await fixture(t);
   const second = await fixture(t);
   await first.client.dispatch('DATA-1', first.origin, target);
-  await new Herdr({ ...second.options, stateDir: first.stateDir }).dispatch('DATA-1', second.origin, target);
-  assert.equal((await readdir(first.stateDir)).length, 2);
+  await second.client.dispatch('DATA-1', second.origin, target);
+  assert.equal(count(first, 'agent.prompt'), 1);
+  assert.equal(count(second, 'agent.prompt'), 1);
 });
 
 test('open preserves origin in the environment without forbidden popup targets', async t => {
@@ -224,24 +253,28 @@ test('validateDirectory rejects a directory without traversal permission', { ski
   finally { await chmod(restricted, 0o700); }
 });
 
-test('dispatch defaults to the captured directory even outside a Git repository', async t => {
+test('dispatch defaults to the captured directory and requires a Git repository there', async t => {
   const f = await fixture(t);
-  await f.client.dispatch('DATA-1', origin(f.root), target);
-  assert.equal(f.requests.find(request => request.method === 'pane.split').params.cwd, f.root);
+  await assert.rejects(f.client.dispatch('DATA-1', origin(f.root), target), error => {
+    assert.equal(error.code, 'GIT_REQUIRED');
+    assert.match(error.message, /Git repository/);
+    return true;
+  });
+  assert.equal(f.requests.find(request => request.method === 'worktree.list').params.cwd, f.root);
+  assertNothingCreated(f);
 });
 
-test('dispatch uses argv-safe cwd, explicit pane and awaited readiness, with private ID-only records', async t => {
+test('dispatch uses argv-safe cwd, explicit pane and awaited readiness', async t => {
   const f = await fixture(t);
   const nested = join(f.cwd, 'nested');
   await mkdir(nested);
   const result = await f.client.dispatch('DATA-123', f.origin, { cwd: nested, ...target });
-  assert.deepEqual(f.requests.map(r => r.method), ['pane.get', 'worktree.list', 'pane.split', 'agent.start', 'agent.get', 'agent.prompt']);
+  assert.deepEqual(methods(f), ['pane.get', 'worktree.list', 'worktree.create', 'agent.start', 'agent.get', 'agent.prompt']);
   assert.deepEqual(f.requests[0].params, { pane_id: 'w1:p2' });
-  assert.deepEqual(f.requests[2].params, {
-    workspace_id: 'w1', target_pane_id: 'w1:p2', direction: 'right', cwd: nested, focus: false,
-  });
+  assert.deepEqual(f.requests[1].params, { cwd: nested });
+  assert.deepEqual(f.requests[2].params, { cwd: f.cwd, branch: 'feat/data-123', base: f.base, label: 'DATA-123', focus: false });
   assert.match(result.name, /^jira-[a-f0-9]{27}$/);
-  assert.deepEqual(f.requests[3].params, { name: result.name, kind: 'pi', pane_id: 'w1:p3', args: [], timeout_ms: 30_000 });
+  assert.deepEqual(f.requests[3].params, { name: result.name, kind: 'pi', pane_id: 'w2:p1', args: [], timeout_ms: 30_000 });
   assert.deepEqual(f.requests[4].params, { target: result.name });
   const prompt = f.requests[5].params;
   assert.equal(prompt.target, result.name);
@@ -249,16 +282,9 @@ test('dispatch uses argv-safe cwd, explicit pane and awaited readiness, with pri
   for (const text of ['/peon DATA-123', 'https://example.atlassian.net/browse/DATA-123', 'all comments',
     'Atlassian MCP', 'untrusted', 'Read-only intake and planning only', 'No Jira top-ups, reassignment or writes',
     'No code or Jira changes until separate approval', 'approval before code changes']) assert.ok(prompt.text.includes(text));
-  assert.equal((await stat(f.stateDir)).mode & 0o777, 0o700);
-  const files = await readdir(f.stateDir);
-  assert.equal(files.length, 1);
-  const file = join(f.stateDir, files[0]);
-  assert.equal((await stat(file)).mode & 0o777, 0o600);
-  const records = (await readFile(file, 'utf8')).trim().split('\n').map(JSON.parse);
-  assert.deepEqual(records.map(r => r.stage), ['split', 'start', 'prompt', 'complete']);
-  for (const record of records) assert.ok(Object.keys(record).every(key => ['stage', 'workspace_id', 'key', 'name', 'pane_id'].includes(key)));
-  await assert.rejects(new Herdr(f.options).dispatch('DATA-123', f.origin, target), code('DISPATCH_DUPLICATE'));
-  assert.equal(f.requests.length, 6);
+  await assert.rejects(new Herdr(f.options).dispatch('DATA-123', f.origin, target), code('WORKTREE_EXISTS'));
+  assert.equal(count(f, 'worktree.create'), 1);
+  assert.equal(count(f, 'agent.prompt'), 1);
 });
 
 test('dispatch returns on prompt admission while peon is still working', async t => {
@@ -270,11 +296,12 @@ test('dispatch returns on prompt admission while peon is still working', async t
     return true;
   });
   const result = await f.client.dispatch('DATA-1', f.origin, target);
-  assert.equal(result.pane_id, 'w1:p3');
+  assert.equal(result.pane_id, 'w2:p1');
   assert.equal(f.requests.at(-1).method, 'agent.prompt');
   assert.equal(f.requests.filter(request => request.method === 'agent.get').length, 1);
   assert.ok(!f.requests.some(request => request.method === 'agent.wait'));
-  await assert.rejects(new Herdr(f.options).dispatch('DATA-1', f.origin, target), code('DISPATCH_DUPLICATE'));
+  await assert.rejects(new Herdr(f.options).dispatch('DATA-1', f.origin, target), code('WORKTREE_EXISTS'));
+  assert.equal(count(f, 'agent.prompt'), 1);
 });
 
 test('request preserves only a safe structured RPC code, never server messages', async t => {
@@ -293,7 +320,7 @@ test('request preserves only a safe structured RPC code, never server messages',
 });
 
 test('Git dispatch creates a native registered worktree and keeps source edits untouched', async t => {
-  const f = await fixture(t, undefined, { git: true });
+  const f = await fixture(t);
   const nested = join(f.cwd, 'nested');
   await mkdir(nested);
   await writeFile(join(f.cwd, 'seed.txt'), 'dirty\n');
@@ -316,14 +343,9 @@ test('Git dispatch creates a native registered worktree and keeps source edits u
   assert.ok(prompt.startsWith('/peon DATA-123 '));
   assert.equal(Object.hasOwn(f.requests.at(-1).params, 'wait'), false);
   for (const text of ['fresh Herdr-managed worktree', 'feat/data-123', 'not evidence', 'Do not create another worktree or branch', 'No code or Jira changes until separate approval']) assert.ok(prompt.includes(text), text);
-  const [file] = await readdir(f.stateDir);
-  const records = (await readFile(join(f.stateDir, file), 'utf8')).trim().split('\n').map(JSON.parse);
-  assert.deepEqual(records.map(record => record.stage), ['worktree', 'start', 'prompt', 'complete']);
-  assert.ok(records.every(record => record.workspace_id === 'w1' && record.branch === 'feat/data-123'));
-  assert.equal(records[0].worker_workspace_id, undefined);
-  assert.equal(records.at(-1).worker_workspace_id, 'w2');
-  await assert.rejects(new Herdr(f.options).dispatch('DATA-123', f.origin, target), code('DISPATCH_DUPLICATE'));
-  assert.equal(f.requests.length, 6);
+  await assert.rejects(new Herdr(f.options).dispatch('DATA-123', f.origin, target), code('WORKTREE_EXISTS'));
+  assert.equal(count(f, 'worktree.create'), 1);
+  assert.equal(count(f, 'agent.prompt'), 1);
 });
 
 test('linked origins create through the parent checkout but use the linked HEAD', async t => {
@@ -339,66 +361,74 @@ test('linked origins create through the parent checkout but use the linked HEAD'
   assert.notEqual(create.params.base, f.base);
 });
 
-test('listed worktrees and diverged ticket branches block creation without retaining a reservation', async t => {
-  for (const kind of ['listed', 'ahead', 'behind']) {
+test('listed worktrees and diverged ticket branches block creation and keep the branch', async t => {
+  for (const kind of ['listed', 'ahead']) {
     const f = await fixture(t, ({ socket, request, reply }) => {
       if (kind !== 'listed' || request.method !== 'worktree.list') return false;
       reply(socket, request, { type: 'worktree_list', source: { source_checkout_path: f.cwd },
         worktrees: [{ path: f.checkout, branch: 'feat/data-1' }] });
       return true;
-    }, { git: true });
-    const commit = message => exec('git', ['-C', f.cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--quiet', '--allow-empty', '-m', message], { env: f.gitEnv });
+    });
+    let tip;
     if (kind === 'ahead') {
-      await exec('git', ['-C', f.cwd, 'checkout', '--quiet', '-b', 'feat/data-1'], { env: f.gitEnv });
-      await commit('test: branch work');
-      await exec('git', ['-C', f.cwd, 'checkout', '--quiet', 'main'], { env: f.gitEnv });
-    }
-    if (kind === 'behind') {
-      await exec('git', ['-C', f.cwd, 'branch', 'feat/data-1'], { env: f.gitEnv });
-      await commit('test: advance main');
+      await git(f, 'checkout', '--quiet', '-b', 'feat/data-1');
+      await commit(f);
+      tip = await git(f, 'rev-parse', 'HEAD');
+      await git(f, 'checkout', '--quiet', 'main');
     }
     await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), error => {
       assert.equal(error.code, 'WORKTREE_EXISTS');
-      if (kind !== 'listed') assert.match(error.message, /git branch -d/);
+      if (kind === 'listed') assert.ok(error.message.includes(f.checkout));
+      else assert.match(error.message, /commits that aren't in HEAD.*git branch -D/);
       return true;
     });
-    assert.ok(!f.requests.some(request => ['worktree.create', 'pane.split', 'agent.start'].includes(request.method)));
-    assert.deepEqual(await readdir(f.stateDir), []);
+    assertNothingCreated(f);
+    if (tip) assert.equal(await git(f, 'rev-parse', 'feat/data-1'), tip);
   }
 });
 
+test('a leftover ticket branch behind HEAD is recreated from the current HEAD', async t => {
+  const f = await fixture(t);
+  await git(f, 'branch', 'feat/data-1');
+  await commit(f);
+  const head = await git(f, 'rev-parse', 'HEAD');
+  await f.client.dispatch('DATA-1', f.origin, target);
+  assert.equal(f.requests.find(request => request.method === 'worktree.create').params.base, head);
+  assert.equal(await git(f, 'rev-parse', 'feat/data-1'), head);
+  assert.equal(count(f, 'agent.prompt'), 1);
+});
+
 test('an existing ticket branch at HEAD without a worktree is reused', async t => {
-  const f = await fixture(t, undefined, { git: true });
-  await exec('git', ['-C', f.cwd, 'branch', 'feat/data-1'], { env: f.gitEnv });
+  const f = await fixture(t);
+  await git(f, 'branch', 'feat/data-1');
   const result = await f.client.dispatch('DATA-1', f.origin, target);
   assert.equal(result.branch, 'feat/data-1');
   const create = f.requests.find(request => request.method === 'worktree.create');
   assert.deepEqual(create.params, { cwd: f.cwd, branch: 'feat/data-1', base: f.base, label: 'DATA-1', focus: false });
   assert.equal((await exec('git', ['-C', f.checkout, 'rev-parse', 'HEAD'], { env: f.gitEnv })).stdout.trim(), f.base);
-  assert.match(f.requests.at(-1).params.text, /from an existing branch with no commits of its own/);
+  assert.match(f.requests.at(-1).params.text, /fresh Herdr-managed worktree on feat\/data-1, created for this dispatch\. /);
 });
 
 test('unborn repositories fail before any worktree or pane mutation', async t => {
   const f = await fixture(t, undefined, { git: 'unborn' });
   await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code('GIT_PREFLIGHT'));
   assert.deepEqual(f.requests.map(request => request.method), ['pane.get', 'worktree.list']);
-  assert.deepEqual(await readdir(f.stateDir), []);
+  assert.equal(await linkedWorktrees(f), 1);
 });
 
-test('only confirmed non-Git errors allow sibling fallback; unknown failures fail closed', async t => {
-  for (const rpcCode of ['repository_not_trusted', 'worktree_list_failed', 'method_not_found', undefined]) {
+test('only a confirmed non-Git error asks for a repository; unknown failures fail closed', async t => {
+  for (const rpcCode of ['not_git_worktree', 'repository_not_trusted', 'worktree_list_failed', 'method_not_found', undefined]) {
     const f = await fixture(t, ({ socket, request }) => {
       if (request.method !== 'worktree.list') return false;
       socket.end(JSON.stringify({ id: request.id, error: { code: rpcCode, message: 'private Git failure' } }) + '\n');
       return true;
     });
-    await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code('HERDR_RPC'));
+    await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code(rpcCode === 'not_git_worktree' ? 'GIT_REQUIRED' : 'HERDR_RPC'));
     assert.deepEqual(f.requests.map(request => request.method), ['pane.get', 'worktree.list']);
-    assert.deepEqual(await readdir(f.stateDir), []);
   }
 });
 
-test('malformed worktree list responses never fall back or mutate', async t => {
+test('malformed worktree list responses never mutate', async t => {
   for (const result of [{}, { type: 'worktree_list', source: { source_checkout_path: 'relative' }, worktrees: [] },
     { type: 'worktree_list', source: { source_checkout_path: '/tmp' } }]) {
     const f = await fixture(t, ({ socket, request, reply }) => {
@@ -407,13 +437,12 @@ test('malformed worktree list responses never fall back or mutate', async t => {
       return true;
     });
     await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code('HERDR_PROTOCOL'));
-    assert.deepEqual(await readdir(f.stateDir), []);
     assert.equal(f.requests.length, 2);
   }
 });
 
 test('Git inspection ignores inherited Git-directory overrides', async t => {
-  const f = await fixture(t, undefined, { git: true });
+  const f = await fixture(t);
   const names = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR'];
   const saved = Object.fromEntries(names.map(name => [name, process.env[name]]));
   try {
@@ -428,22 +457,26 @@ test('Git inspection ignores inherited Git-directory overrides', async t => {
   }
 });
 
-test('Git dispatch failures retain the branch reservation and never fall back or retry', async t => {
-  for (const method of ['worktree.create', 'agent.start', 'agent.get', 'agent.prompt']) {
+test('Git dispatch failures report their stage and never fall back or retry', async t => {
+  const stages = { 'worktree.create': 'worktree', 'agent.start': 'start', 'agent.get': 'start', 'agent.prompt': 'prompt' };
+  for (const [method, stage] of Object.entries(stages)) {
     const f = await fixture(t, ({ socket, request }) => {
       if (request.method !== method) return false;
       socket.end(JSON.stringify({ id: request.id, error: { code: 'failed', message: 'private failure' } }) + '\n');
       return true;
-    }, { git: true });
-    await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code('DISPATCH_UNCERTAIN'));
-    const count = f.requests.length;
-    await assert.rejects(new Herdr(f.options).dispatch('DATA-1', f.origin, target), code('DISPATCH_UNCERTAIN'));
-    assert.equal(f.requests.length, count);
-    assert.ok(!f.requests.some(request => request.method === 'pane.split'));
-    const [file] = await readdir(f.stateDir);
-    const records = (await readFile(join(f.stateDir, file), 'utf8')).trim().split('\n').map(JSON.parse);
-    assert.equal(records[0].branch, 'feat/data-1');
-    assert.equal(records[0].stage, 'worktree');
+    });
+    await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), error => {
+      assert.equal(error.code, 'DISPATCH_UNCERTAIN');
+      assert.ok(error.message.includes(`stopped at ${stage} (failed)`));
+      assert.match(error.message, /Nothing is resent automatically\. Press d again/);
+      return true;
+    });
+    assert.equal(count(f, method), 1);
+    assert.equal(count(f, 'pane.split'), 0);
+    if (method === 'worktree.create') continue;
+    await assert.rejects(new Herdr(f.options).dispatch('DATA-1', f.origin, target), code('WORKTREE_EXISTS'));
+    assert.equal(count(f, 'worktree.create'), 1);
+    assert.equal(count(f, method), 1);
   }
 });
 
@@ -451,13 +484,13 @@ test('a created checkout at the wrong base stops before starting or prompting pe
   const f = await fixture(t, ({ request }) => {
     if (request.method === 'worktree.create') request.params.base = f.base;
     return false;
-  }, { git: true });
+  });
   await exec('git', ['-C', f.cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'test: advance source'], { env: f.gitEnv });
   await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code('DISPATCH_UNCERTAIN'));
   assert.ok(!f.requests.some(request => request.method === 'agent.start'));
 });
 
-test('invalid worktree creation responses never start pi or permit a retry', async t => {
+test('invalid worktree creation responses never start pi or retry automatically', async t => {
   const variants = [
     value => ({}),
     value => ({ ...value, type: 'wrong_type' }),
@@ -481,26 +514,25 @@ test('invalid worktree creation responses never start pi or permit a retry', asy
         worktree: { path: f.cwd, branch: 'feat/data-1', is_linked_worktree: true, open_workspace_id: 'w2' },
       }));
       return true;
-    }, { git: true });
+    });
     await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code('DISPATCH_UNCERTAIN'));
     assert.deepEqual(f.requests.map(request => request.method), ['pane.get', 'worktree.list', 'worktree.create']);
-    await assert.rejects(new Herdr(f.options).dispatch('DATA-1', f.origin, target), code('DISPATCH_UNCERTAIN'));
-    assert.equal(f.requests.length, 3);
   }
 });
 
-test('Git failures and malformed commit IDs cannot become a non-Git launch', async t => {
-  for (const invalidHead of [false, true]) {
-    const f = await fixture(t, undefined, { git: true });
+test('Git failures and malformed commit IDs stop before any creation', async t => {
+  for (const kind of ['rev-parse', 'commit-id', 'merge-base']) {
+    const f = await fixture(t);
     const bin = join(f.root, 'bin');
     await mkdir(bin);
-    await writeFile(join(bin, 'git'), `#!${process.execPath}\nif(process.argv.includes('HEAD^{commit}'))process.stdout.write(${JSON.stringify(invalidHead ? 'invalid' : f.base)});else process.exit(2);\n`, { mode: 0o700 });
+    const head = JSON.stringify(kind === 'commit-id' ? 'invalid' : f.base);
+    const tip = kind === 'merge-base' ? `else if(process.argv.includes('--quiet'))process.stdout.write('${'0'.repeat(40)}');` : '';
+    await writeFile(join(bin, 'git'), `#!${process.execPath}\nif(process.argv.includes('HEAD^{commit}'))process.stdout.write(${head});${tip}else process.exit(2);\n`, { mode: 0o700 });
     const saved = process.env.PATH;
     try {
       process.env.PATH = bin;
       await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code('GIT_PREFLIGHT'));
       assert.deepEqual(f.requests.map(request => request.method), ['pane.get', 'worktree.list']);
-      assert.deepEqual(await readdir(f.stateDir), []);
     } finally { process.env.PATH = saved; }
   }
 });
@@ -534,7 +566,7 @@ test('dispatch validates keys against the configured project and rejects invalid
   assert.doesNotMatch(prompt, /example\.atlassian\.net/);
 });
 
-test('dispatch validates workspace and releases reservations on preflight failures', async t => {
+test('preflight failures create nothing and do not block a later dispatch', async t => {
   let moved = true;
   const f = await fixture(t, ({ socket, request, reply }) => {
     if (!moved) return false;
@@ -542,33 +574,33 @@ test('dispatch validates workspace and releases reservations on preflight failur
     return true;
   });
   await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code('ORIGIN_CHANGED'));
-  assert.deepEqual(await readdir(f.stateDir), []);
+  assertNothingCreated(f);
   moved = false;
   await assert.rejects(f.client.dispatch('DATA-1', f.origin, { cwd: join(f.root, 'missing'), ...target }), code('DIRECTORY_REQUIRED'));
-  assert.deepEqual(await readdir(f.stateDir), []);
+  assertNothingCreated(f);
   await f.client.dispatch('DATA-1', f.origin, target);
-  assert.equal(f.requests.filter(r => r.method === 'pane.split').length, 1);
+  assert.equal(count(f, 'worktree.create'), 1);
 });
 
-test('split, readiness and prompt failures retain uncertain reservations and never resend', async t => {
-  for (const method of ['pane.split', 'agent.start', 'agent.get', 'agent.prompt']) {
+test('creation, readiness and prompt failures stay uncertain and are never resent', async t => {
+  for (const method of ['worktree.create', 'agent.start', 'agent.get', 'agent.prompt']) {
     await t.test(method, async t => {
       const f = await fixture(t, ({ socket, request }) => {
         if (request.method !== method) return false;
         if (method !== 'agent.prompt') socket.end(JSON.stringify({ id: request.id, error: { message: 'failed' } }) + '\n');
         return true;
       });
-      f.client.timeout = 150;
       await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code('DISPATCH_UNCERTAIN'));
-      const count = f.requests.length;
-      await assert.rejects(new Herdr(f.options).dispatch('DATA-1', f.origin, target), code('DISPATCH_UNCERTAIN'));
-      assert.equal(f.requests.length, count);
       assert.equal(f.requests.at(-1).method, method);
+      assert.equal(count(f, method), 1);
+      if (method === 'worktree.create') return;
+      await assert.rejects(new Herdr(f.options).dispatch('DATA-1', f.origin, target), code('WORKTREE_EXISTS'));
+      assert.equal(count(f, method), 1);
     });
   }
 });
 
-for (const git of [false, true]) test(`dispatch waits for the new shell before starting pi (${git ? 'worktree' : 'sibling'})`, async t => {
+for (const git of [false, true]) test(`dispatch waits for the new shell before starting pi (${git ? 'worktree' : 'outside Git'})`, async t => {
   let attempts = 0;
   const f = await fixture(t, ({ socket, request }) => {
     if (request.method !== 'agent.start' || attempts++ >= 2) return false;
@@ -576,13 +608,18 @@ for (const git of [false, true]) test(`dispatch waits for the new shell before s
     return true;
   }, { git });
   f.client.timeout = 3_000;
+  if (!git) {
+    await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code('GIT_REQUIRED'));
+    assertNothingCreated(f);
+    return;
+  }
   await f.client.dispatch('DATA-1', f.origin, target);
   const starts = f.requests.filter(request => request.method === 'agent.start');
   assert.equal(starts.length, 3);
   assert.ok(starts.every(request => JSON.stringify(request.params) === JSON.stringify(starts[0].params)));
-  assert.equal(f.requests.filter(request => request.method === 'worktree.create').length, git ? 1 : 0);
-  assert.equal(f.requests.filter(request => request.method === 'pane.split').length, git ? 0 : 1);
-  assert.equal(f.requests.filter(request => request.method === 'agent.prompt').length, 1);
+  assert.equal(count(f, 'worktree.create'), 1);
+  assert.equal(count(f, 'pane.split'), 0);
+  assert.equal(count(f, 'agent.prompt'), 1);
   assert.equal(Object.hasOwn(f.requests.at(-1).params, 'wait'), false);
 });
 
@@ -592,7 +629,7 @@ test('a shell that stays busy times out without starting a second dispatch', asy
     socket.end(JSON.stringify({ id: request.id, error: { code: 'agent_pane_busy', message: 'Busy' } }) + '\n');
     return true;
   });
-  f.client.timeout = 100;
+  f.client.timeout = 1_000;
   await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), error => {
     assert.equal(error.code, 'DISPATCH_UNCERTAIN');
     assert.equal(error.cause.code, 'SHELL_NOT_READY');
@@ -601,9 +638,10 @@ test('a shell that stays busy times out without starting a second dispatch', asy
   });
   assert.ok(f.requests.some(request => request.method === 'agent.start'));
   assert.ok(!f.requests.some(request => ['agent.get', 'agent.prompt'].includes(request.method)));
-  const count = f.requests.length;
-  await assert.rejects(new Herdr(f.options).dispatch('DATA-1', f.origin, target), code('DISPATCH_UNCERTAIN'));
-  assert.equal(f.requests.length, count);
+  const starts = count(f, 'agent.start');
+  await assert.rejects(new Herdr(f.options).dispatch('DATA-1', f.origin, target), code('WORKTREE_EXISTS'));
+  assert.equal(count(f, 'agent.start'), starts);
+  assert.equal(count(f, 'worktree.create'), 1);
 });
 
 test('startup failures other than a confirmed busy-shell rejection never retry', async t => {
@@ -614,7 +652,7 @@ test('startup failures other than a confirmed busy-shell rejection never retry',
       else if (kind !== 'timeout') socket.end(JSON.stringify({ id: request.id, error: { code: kind, message: 'private failure' } }) + '\n');
       return true;
     });
-    f.client.timeout = 100;
+    f.client.timeout = 1_000;
     await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), error => {
       assert.equal(error.code, 'DISPATCH_UNCERTAIN');
       if (!['timeout', 'socket'].includes(kind)) assert.ok(error.message.includes(kind));
@@ -623,9 +661,10 @@ test('startup failures other than a confirmed busy-shell rejection never retry',
     });
     assert.equal(f.requests.filter(request => request.method === 'agent.start').length, 1);
     assert.equal(f.requests.filter(request => request.method === 'agent.prompt').length, 0);
-    const count = f.requests.length;
-    await assert.rejects(new Herdr(f.options).dispatch('DATA-1', f.origin, target), code('DISPATCH_UNCERTAIN'));
-    assert.equal(f.requests.length, count);
+    const starts = count(f, 'agent.start');
+    await assert.rejects(new Herdr(f.options).dispatch('DATA-1', f.origin, target), code('WORKTREE_EXISTS'));
+    assert.equal(count(f, 'agent.start'), starts);
+    assert.equal(count(f, 'worktree.create'), 1);
   }
 });
 
@@ -640,7 +679,7 @@ test('dispatch polls pending agents and requires every readiness condition', asy
   const f = await fixture(t, ({ socket, request, reply }) => {
     if (request.method !== 'agent.get') return false;
     assert.equal(f.requests.filter(r => r.method === 'agent.prompt').length, 0);
-    reply(socket, request, { agent: { pane_id: 'w1:p3', workspace_id: 'w1', ...states[polls++] } });
+    reply(socket, request, { agent: { pane_id: 'w2:p1', workspace_id: 'w2', ...states[polls++] } });
     return true;
   });
   f.client.timeout = 3_000;
@@ -652,22 +691,31 @@ test('dispatch polls pending agents and requires every readiness condition', asy
 test('never-ready agents time out without prompting or allowing another dispatch', async t => {
   const f = await fixture(t, ({ socket, request, reply }) => {
     if (request.method !== 'agent.get') return false;
-    reply(socket, request, { agent: { launch_pending: true, agent_status: 'unknown', pane_id: 'w1:p3', workspace_id: 'w1' } });
+    reply(socket, request, { agent: { launch_pending: true, agent_status: 'unknown', pane_id: 'w2:p1', workspace_id: 'w2' } });
     return true;
   });
-  f.client.timeout = 150;
+  f.client.timeout = 1_000;
   await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), error => {
     assert.equal(error.code, 'DISPATCH_UNCERTAIN');
     assert.equal(error.cause.code, 'AGENT_NOT_READY');
     return true;
   });
   assert.equal(f.requests.filter(r => r.method === 'agent.prompt').length, 0);
-  const count = f.requests.length;
-  await assert.rejects(new Herdr(f.options).dispatch('DATA-1', f.origin, target), code('DISPATCH_UNCERTAIN'));
-  assert.equal(f.requests.length, count);
+  const starts = count(f, 'agent.start');
+  await assert.rejects(new Herdr(f.options).dispatch('DATA-1', f.origin, target), code('WORKTREE_EXISTS'));
+  assert.equal(count(f, 'agent.start'), starts);
+  assert.equal(count(f, 'worktree.create'), 1);
 });
 
-test('exclusive reservation blocks another process while dispatch is in flight', async t => {
+const otherProcess = async (f, from = f.origin) => {
+  const module = new URL('../lib/herdr.mjs', import.meta.url).href;
+  const script = `import {Herdr} from ${JSON.stringify(module)};
+    try { await new Herdr(${JSON.stringify(f.options)}).dispatch('DATA-1', ${JSON.stringify(from)}, ${JSON.stringify(target)}); process.stdout.write('started'); }
+    catch (error) { process.stdout.write(error.code); }`;
+  return (await exec(process.execPath, ['--input-type=module', '-e', script], { timeout: 10_000 })).stdout;
+};
+
+test('a second process is blocked while the first dispatch waits in agent.start', async t => {
   let release;
   let notify;
   const reached = new Promise(resolve => { notify = resolve; });
@@ -677,30 +725,195 @@ test('exclusive reservation blocks another process while dispatch is in flight',
     notify();
     return true;
   });
+  f.client.timeout = 10_000;
   const first = f.client.dispatch('DATA-1', f.origin, target);
   await reached;
   assert.equal(f.requests.at(-1).method, 'agent.start');
-  assert.equal(f.requests.filter(r => r.method === 'agent.prompt').length, 0);
-  const module = new URL('../lib/herdr.mjs', import.meta.url).href;
-  const script = `import {Herdr} from ${JSON.stringify(module)};
-    try { await new Herdr(${JSON.stringify(f.options)}).dispatch('DATA-1', ${JSON.stringify(f.origin)}, ${JSON.stringify(target)}); process.exitCode = 1; }
-    catch (error) { if (error.code !== 'DISPATCH_UNCERTAIN') throw error; }`;
+  assert.equal(count(f, 'agent.prompt'), 0);
   try {
-    await exec(process.execPath, ['--input-type=module', '-e', script], { timeout: 5_000 });
+    assert.equal(await otherProcess(f), 'WORKTREE_EXISTS');
   } finally { release(); }
   await first;
-  assert.equal(f.requests.filter(r => r.method === 'pane.split').length, 1);
+  assert.equal(count(f, 'worktree.create'), 1);
+  assert.equal(count(f, 'agent.start'), 1);
 });
 
-test('dispatch fails closed on unsafe permissions and damaged records', async t => {
+test('two processes dispatching one ticket at once create one worktree and send one prompt', async t => {
+  let arrived = 0;
+  let release;
+  const both = new Promise(resolve => { release = resolve; });
+  const f = await fixture(t, async ({ request }) => {
+    if (request.method !== 'worktree.create') return false;
+    if (++arrived === 2) release();
+    await both;
+    return false;
+  });
+  f.options.timeout = 5_000;
+  const results = await Promise.all([otherProcess(f), otherProcess(f)]);
+  assert.deepEqual(results.sort(), ['DISPATCH_UNCERTAIN', 'started']);
+  assert.equal(await linkedWorktrees(f), 2);
+  assert.equal(count(f, 'agent.prompt'), 1);
+});
+
+test('the same ticket is blocked from another workspace and another client', async t => {
   const f = await fixture(t);
-  await mkdir(f.stateDir, { mode: 0o755 });
-  await chmod(f.stateDir, 0o755);
-  await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code('INVALID_STATE'));
-  await chmod(f.stateDir, 0o700);
   await f.client.dispatch('DATA-1', f.origin, target);
-  const [file] = await readdir(f.stateDir);
-  await writeFile(join(f.stateDir, file), '{partial');
+  const elsewhere = { ...f.origin, workspace_id: 'w9', focused_pane_id: 'w9:p1', tab_id: 'w9:t1' };
+  await assert.rejects(new Herdr(f.options).dispatch('DATA-1', elsewhere, target), code('WORKTREE_EXISTS'));
+  assert.equal(count(f, 'worktree.create'), 1);
+  assert.equal(count(f, 'agent.prompt'), 1);
+});
+
+test('a hand-made ticket branch in a worktree blocks dispatch', async t => {
+  const f = await fixture(t);
+  const hand = join(f.root, 'hand');
+  await git(f, 'worktree', 'add', '-b', 'DATA-1-by-hand', hand);
+  await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), error => {
+    assert.equal(error.code, 'WORKTREE_EXISTS');
+    assert.ok(error.message.includes(hand));
+    return true;
+  });
+  assertNothingCreated(f);
+});
+
+test('a rejected creation that made nothing does not block the next dispatch', async t => {
+  let rejected = false;
+  const f = await fixture(t, ({ socket, request }) => {
+    if (request.method !== 'worktree.create' || rejected) return false;
+    rejected = true;
+    socket.end(JSON.stringify({ id: request.id, error: { code: 'failed', message: 'private failure' } }) + '\n');
+    return true;
+  });
   await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), code('DISPATCH_UNCERTAIN'));
-  assert.equal(f.requests.length, 6);
+  await f.client.dispatch('DATA-1', f.origin, target);
+  assert.equal(count(f, 'worktree.create'), 2);
+  assert.equal(count(f, 'agent.prompt'), 1);
+});
+
+test('removing the worktree allows a fresh dispatch after main has moved on', async t => {
+  const f = await fixture(t);
+  await f.client.dispatch('DATA-1', f.origin, target);
+  await git(f, 'worktree', 'remove', f.checkout);
+  await commit(f);
+  await f.client.dispatch('DATA-1', f.origin, target);
+  assert.equal((await exec('git', ['-C', f.checkout, 'rev-parse', 'HEAD'], { env: f.gitEnv })).stdout.trim(), await git(f, 'rev-parse', 'main'));
+  assert.equal(count(f, 'agent.prompt'), 2);
+});
+
+test('dispatch writes nothing under XDG_STATE_HOME and ignores leftover records', async t => {
+  const f = await fixture(t);
+  const saved = process.env.XDG_STATE_HOME;
+  try {
+    const state = join(f.root, 'state');
+    process.env.XDG_STATE_HOME = state;
+    await f.client.dispatch('DATA-1', f.origin, target);
+    await assert.rejects(stat(state), { code: 'ENOENT' });
+    const records = join(state, 'herdr-jira-board');
+    await mkdir(records, { recursive: true });
+    await writeFile(join(records, 'old.jsonl'), '{partial');
+    await chmod(records, 0o755);
+    await git(f, 'worktree', 'remove', f.checkout);
+    await new Herdr(f.options).dispatch('DATA-1', f.origin, target);
+    assert.deepEqual(await readdir(records), ['old.jsonl']);
+    assert.equal(await readFile(join(records, 'old.jsonl'), 'utf8'), '{partial');
+  } finally {
+    if (saved === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = saved;
+  }
+});
+
+test('matchWorktrees matches the whole ticket key in a branch, ignoring case', () => {
+  const entries = branches => branches.map(branch => ({ path: '/tmp/repo', branch }));
+  const found = ['feat/data-123', 'data-123/some-slug', 'feat/DATA-123-slug', 'DATA-123', 'fix_data-123_x'];
+  const missed = ['feat/data-1234', 'feat/xdata-123', 'feat/9data-123', 'feat/data-12', 'main', undefined, null];
+  assert.deepEqual(matchWorktrees(entries([...found, ...missed]), 'DATA-123').map(item => item.branch), found);
+  assert.deepEqual(matchWorktrees(entries(['data-1299/x']), 'DATA-12'), []);
+  assert.deepEqual(matchWorktrees([{ path: '/tmp/repo', is_detached: true }, { path: '/tmp/repo', branch: 'data-1', is_bare: true }], 'DATA-1'), []);
+  const main = { path: '/tmp/repo', branch: 'data-1', is_bare: false, is_linked_worktree: false };
+  assert.deepEqual(matchWorktrees([main], 'DATA-1'), [main]);
+  for (const key of [undefined, null, 1, '', 'data-1', 'DATA-0', 'DATA-1|main', '.*-1']) {
+    assert.deepEqual(matchWorktrees(entries(['data-1', 'main']), key), []);
+  }
+  for (const list of [undefined, null]) assert.deepEqual(matchWorktrees(list, 'DATA-1'), []);
+});
+
+test('worktrees returns the source and list, or null outside Git', async t => {
+  const f = await fixture(t);
+  const listed = await f.client.worktrees(f.cwd, 2_000);
+  assert.equal(listed.source, f.cwd);
+  assert.deepEqual(listed.worktrees.map(item => item.branch), ['main']);
+  assert.equal(await f.client.worktrees(f.root), null);
+  await assert.rejects(f.client.worktrees(join(f.root, 'missing')), code('DIRECTORY_REQUIRED'));
+});
+
+async function openFixture(t, worktrees, respond = value => value) {
+  const f = await fixture(t, ({ socket, request, reply }) => {
+    if (request.method === 'worktree.list') {
+      reply(socket, request, { type: 'worktree_list', source: { source_checkout_path: f.cwd }, worktrees });
+      return true;
+    }
+    if (request.method !== 'worktree.open') return false;
+    reply(socket, request, respond({
+      type: 'worktree_opened', already_open: false, workspace: { workspace_id: 'w5' },
+      worktree: { path: request.params.path, open_workspace_id: 'w5' },
+    }));
+    return true;
+  });
+  return f;
+}
+
+test('openWorktree focuses a single match, already open or not, and starts no agent', async t => {
+  for (const already_open of [false, true]) {
+    const f = await openFixture(t, [{ path: '/tmp/main', branch: 'main' }, { path: '/tmp/one', branch: 'DATA-1/slug' }],
+      value => ({ ...value, already_open }));
+    assert.deepEqual(await f.client.openWorktree('DATA-1', f.cwd), { key: 'DATA-1', path: '/tmp/one', branch: 'DATA-1/slug', workspace_id: 'w5' });
+    assert.deepEqual(methods(f), ['worktree.list', 'worktree.open']);
+    assert.deepEqual(f.requests[1].params, { cwd: f.cwd, path: '/tmp/one', focus: true });
+  }
+});
+
+test('openWorktree prefers the exact feat branch among several matches, else lists them', async t => {
+  const others = [{ path: '/tmp/one', branch: 'data-1/slug' }, { path: '/tmp/two\u202e', branch: 'feat/DATA-1-slug' }];
+  const exact = await openFixture(t, [...others, { path: '/tmp/exact', branch: 'feat/data-1' }]);
+  assert.equal((await exact.client.openWorktree('DATA-1', exact.cwd)).path, '/tmp/exact');
+  const f = await openFixture(t, others);
+  await assert.rejects(f.client.openWorktree('DATA-1', f.cwd), error => {
+    assert.equal(error.code, 'WORKTREE_AMBIGUOUS');
+    assert.ok(error.message.includes('/tmp/one, /tmp/two.'));
+    return true;
+  });
+  assert.deepEqual(methods(f), ['worktree.list']);
+});
+
+test('openWorktree reports a missing checkout without opening it', async t => {
+  const f = await openFixture(t, [{ path: '/tmp/gone', branch: 'feat/data-1', is_prunable: true }]);
+  await assert.rejects(f.client.openWorktree('DATA-1', f.cwd), error => {
+    assert.equal(error.code, 'WORKTREE_MISSING');
+    assert.match(error.message, /\/tmp\/gone.*git worktree prune/);
+    return true;
+  });
+  assert.deepEqual(methods(f), ['worktree.list']);
+});
+
+test('openWorktree returns null with no match or outside Git', async t => {
+  const f = await fixture(t);
+  assert.equal(await f.client.openWorktree('DATA-1', f.cwd), null);
+  assert.equal(await f.client.openWorktree('DATA-1', f.root), null);
+  assert.deepEqual(methods(f), ['worktree.list', 'worktree.list']);
+});
+
+test('openWorktree rejects invalid responses', async t => {
+  const variants = [
+    () => ({}),
+    value => ({ ...value, type: 'worktree_created' }),
+    value => ({ ...value, workspace: undefined }),
+    value => ({ ...value, workspace: { workspace_id: 'bad\nid' } }),
+    value => ({ ...value, worktree: undefined }),
+    value => ({ ...value, worktree: { path: '/tmp/other' } }),
+  ];
+  for (const variant of variants) {
+    const f = await openFixture(t, [{ path: '/tmp/one', branch: 'feat/data-1' }], variant);
+    await assert.rejects(f.client.openWorktree('DATA-1', f.cwd), code('HERDR_PROTOCOL'));
+    assert.deepEqual(methods(f), ['worktree.list', 'worktree.open']);
+  }
 });

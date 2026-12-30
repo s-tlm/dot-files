@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { loadCredentials } from '../lib/credentials.mjs';
 import { Jira } from '../lib/jira.mjs';
-import { Herdr, captureOrigin } from '../lib/herdr.mjs';
+import { Herdr, captureOrigin, matchWorktrees } from '../lib/herdr.mjs';
 import { POINTS, choose, confirm, editComment, assignees, filtered, run, safeText } from '../lib/browser.mjs';
 import { browse } from '../lib/board.mjs';
 import { loadView, saveView } from '../lib/view.mjs';
@@ -51,6 +51,15 @@ async function main() {
     // `shown` is the alert text the board has displayed; anything added after it is still unseen.
     let open = null, shown = '';
     const alert = message => { state.alert = [state.alert, message].filter(Boolean).join('  '); };
+    let worktrees = [];
+    // Never rejects, so a Git failure can't take the board down.
+    const loadWorktrees = async () => {
+      try {
+        worktrees = (await herdr.worktrees(origin.focused_pane_cwd, 5_000))?.worktrees ?? [];
+      } catch (error) {
+        alert(`Worktree markers are unavailable. ${safeText(error.message)}`);
+      }
+    };
     const writes = new Writes(snapshot.issues, { onChange: (message, kind) => {
       if (kind === 'notice') state.notice = message;
       else if (message) alert(message);
@@ -60,8 +69,10 @@ async function main() {
       const all = writes.issues();
       const issues = filtered(all, state.assignee);
       const label = assignees(all, jira.me.accountId).find(([id]) => id === state.assignee)?.[1] ?? state.assignee;
+      const dispatched = Object.fromEntries(all.filter(issue => matchWorktrees(worktrees, issue.key).length)
+        .map(issue => [issue.key, 'worktree']));
       return { issues, header: `${safeText(state.notice || state.header)}\n${issues.length} tickets · ${safeText(label)}`,
-        alert: state.alert, marks: writes.marks(), pending: writes.size };
+        alert: state.alert, marks: { ...dispatched, ...writes.marks() }, pending: writes.size };
     };
     const show = () => {
       if (!open || open.closed) return;
@@ -73,6 +84,7 @@ async function main() {
     const sending = new Set();
     let failure;
     try {
+      await loadWorktrees();
       while (true) {
         const { issues, ...display } = board();
         shown = display.alert;
@@ -97,6 +109,8 @@ async function main() {
           if (action.action === 'r') {
             state.notice = 'Refreshing the board and active sprint...';
             writes.run(async () => {
+              // Loaded first, so the redraw from either outcome below shows the new markers.
+              await loadWorktrees();
               try {
                 snapshot = await jira.snapshot();
                 state.header = snapshot.state;
@@ -113,13 +127,19 @@ async function main() {
           const current = board().issues;
           if (!key || !current.some(i => i.key === key)) continue;
           if (action.action === 'd') {
+            // An existing worktree starts no new work, so it needs no scope check.
+            if (await herdr.openWorktree(key, origin.focused_pane_cwd)) break;
             process.stderr.write(`${key}: checking scope and starting peon...\n`);
-            await jira.assertScope(key);
-            const dispatched = await herdr.dispatch(key, origin, {
-              cwd: origin.focused_pane_cwd, site: config.site, project: config.project,
-              title: current.find(i => i.key === key)?.fields?.summary,
-            });
-            state.notice = `${key}: peon started${dispatched?.branch ? ` in ${dispatched.branch} (Herdr worktree)` : ''}. Plan approval is still required.`;
+            try {
+              await jira.assertScope(key);
+              const { branch } = await herdr.dispatch(key, origin, {
+                cwd: origin.focused_pane_cwd, site: config.site, project: config.project,
+                title: current.find(i => i.key === key)?.fields?.summary,
+              });
+              state.notice = `${key}: peon started in ${branch} (Herdr worktree). Plan approval is still required.`;
+            } finally {
+              await loadWorktrees();
+            }
             continue;
           }
           if (action.action === 'o') {

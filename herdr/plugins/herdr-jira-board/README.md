@@ -4,7 +4,7 @@ Browse your Jira board's active sprint in a floating pane. The TUI renders a ful
 
 ## Install
 
-You need Node 22 or later, fzf 0.74.5 or later, Herdr 0.9.5 or later and pi with the `peon` extension from `pi/extensions/peon`. The installed version was checked against Herdr protocol 22. Git-backed launches also need Git.
+You need Node 22 or later, fzf 0.74.5 or later, Herdr 0.9.5 or later and pi with the `peon` extension from `pi/extensions/peon`. The installed version was checked against Herdr protocol 22. Dispatch also needs Git.
 
 The plugin lives in your dotfiles at `herdr/plugins/herdr-jira-board`. `herdr plugin link` points Herdr at that folder, so pulling your dotfiles updates the plugin.
 
@@ -86,6 +86,8 @@ If there are no active sprints or more than one, the browser shows an explicit e
 
 The search bar and footer span the full pane, with thin separators and muted key-label hints matching herdr-bar. The table has aligned **Ticket ID**, **Created**, **Name**, **Status** and **Assignee** headers. **Created** shows the ticket's creation date as `YYYY-MM-DD`, in Jira's time zone. **Name** shows the Jira summary. The sorted column's heading shows `▼`. Long values use an ellipsis without shifting adjacent columns; actions always use the original ticket key.
 
+A `●` before a ticket's status means that a worktree of the repository you opened the board from has a branch containing its key, such as `feat/data-123` or `data-123/fix-loader`. This includes worktrees you made by hand. Matching ignores case and uses whole numbers, so `DATA-12` doesn't match `data-123`. The pending (`◌`) and uncertain (`!`) [write markers](#update-jira) take priority over `●`. Outside a Git repository, the board shows no markers and no alert. The markers load when the board opens, when you press `r` and after a dispatch. If the worktree list can't load, the board shows an alert and keeps working.
+
 Colours show each ticket's state and age. They use Catppuccin Mocha 24-bit colours, matching the Herdr theme:
 
 | Item | Colour |
@@ -117,11 +119,11 @@ Use `/` to edit the query, including action letters. `Enter` or `Esc` returns to
 | `f` | Cycle the sort through every column, left to right: ticket ID, created date, name, status, then assignee, each descending. Ticket IDs sort by number. Missing values sort last. Status sorts Done, then in-progress, then to-do categories, then by name. The sort replaces search ranking, and the board remembers it next time you open it. |
 | `Enter` / `Esc` in search | Return to navigation without running an action. |
 | `a` | Filter by all assignees, yourself, unassigned or an account ID. |
-| `d` | Start peon in a Herdr-managed worktree for Git directories, or a sibling pane otherwise. |
+| `d` | Open the ticket's worktree if it has one. Otherwise, start peon in a new Herdr-managed worktree. |
 | `e` | Edit the ticket. Choose **Ticket** to set Fibonacci story points, including zero, **Comment** to write a multiline comment, or **Status** to choose an available workflow transition. |
 | `o` | Open the highlighted ticket in your default browser. |
 | `p` | Hide or show the preview. |
-| `r` | Reload the board filter, sprint and tickets in the background. The board stays open. |
+| `r` | Reload the board filter, sprint, tickets and worktree markers in the background. The board stays open. |
 | `J` / `K` | Scroll the preview by a line. `Shift+Up` / `Shift+Down` also work, including while searching. |
 | `Alt+j` / `Alt+k` | Scroll the preview by a page. |
 | `q` / `Esc` in navigation | Close the browser. |
@@ -132,21 +134,51 @@ The board saves your preview choice, sort and assignee filter to `${XDG_STATE_HO
 
 ## Start work
 
-Press `d` to start peon using the directory captured from your originating pane when you opened the board. There's no directory picker or repository inference from ticket text. To use a different directory, change directory in your pane and reopen the board.
+Press `d` to work on the highlighted ticket in the repository of the directory captured from your originating pane when you opened the board. There's no directory picker or repository inference from ticket text. To use a different directory, change directory in your pane and reopen the board.
 
-For a Git directory, including a nested or linked checkout, Herdr creates `feat/<project>-<number>`, in lower case, from that checkout's committed `HEAD`. Herdr registers and groups the worktree workspace automatically, names it `<ticket key> - <summary>`, such as `DATA-123 - Fix the loader`, and uses your configured `worktrees.directory` or its default under `~/.herdr/worktrees/`. Pi starts in the new workspace's root pane without changing your focus. If that branch already exists without a worktree and points at the same commit, for example after you deleted its worktree, Herdr reuses it. A branch with a worktree, or at a different commit, stops dispatch; inspect it, or delete it with `git branch -d` if it has no work. A bare repository works if its `HEAD` resolves to a commit; an unborn repository doesn't.
+The ticket's worktree and its branch name are the only dispatch state. What `d` does depends on whether the ticket already has a worktree.
 
-Uncommitted edits and untracked files stay in your original checkout. The plugin doesn't fetch, copy those files, reset branches or remove worktrees after failures. Use repositories you've verified: normal Git hooks and checkout filters can run during creation. The plugin never grants Git trust automatically. Herdr lacks an atomic create-only branch flag, so a concurrent branch creation can race the preflight check; the new checkout's commit is checked before pi starts.
+### Open an existing worktree
 
-Outside Git, peon starts in a sibling pane in the captured directory and workspace. Missing directories, permission or trust failures, and unknown API failures stop dispatch rather than falling back to another directory or your focused pane. The board shows dispatch and write failures in red under the search bar.
+If the ticket has a worktree, `d` opens or focuses it in Herdr and closes the board. It doesn't start an agent, send a prompt or check Jira. If several worktrees match, the board uses the one on `feat/<project>-<number>`. If none of them is on that branch, it lists their paths and stops. If you deleted the checkout folder by hand, the board stops and tells you to run `git worktree prune`.
 
-A new pane's shell can still be initialising after Herdr creates the worktree. The plugin retries startup only when Herdr explicitly returns `agent_pane_busy`, which sends no input and reserves no name. Shell eligibility and pi readiness share a 30-second deadline; timeouts, socket failures and other startup errors are never retried. The plugin then submits `/peon` with the ticket key and URL. Once Herdr acknowledges submission, you return to the board while peon continues in the background. The board doesn't wait for peon's task or plan to finish. Peon must read current details and all comments through Atlassian MCP. For Git launches, it uses the prepared worktree and branch rather than treating that fresh branch as existing work or creating another. Dispatch authorises read-only intake and planning, not code changes, Jira top-ups or automatic reassignment. You must approve the resulting plan separately.
+### Start a new dispatch
 
-Dispatch records contain identifiers, branch names and delivery stages, not ticket descriptions. You'll find them under `${XDG_STATE_HOME:-~/.local/state}/herdr-jira-board/`, keyed by socket, originating workspace and ticket. Repeated keypresses don't create another worker. An uncertain worktree creation, split, startup or prompt outcome blocks a repeated dispatch. Inspect Herdr's worktrees and the named pi pane before clearing any record; a timeout doesn't prove that creation or delivery failed.
+If the ticket has no worktree, the board checks the ticket's Jira scope. Herdr then creates `feat/<project>-<number>`, in lower case, from your checkout's committed `HEAD`. The plugin checks that the new checkout is at that commit before pi starts. Herdr registers and groups the worktree workspace automatically, names it `<ticket key> - <summary>`, such as `DATA-123 - Fix the loader`, and uses your configured `worktrees.directory` or its default under `~/.herdr/worktrees/`. Pi starts in the new workspace's root pane without changing your focus, and the board stays open.
+
+If `feat/<project>-<number>` already exists without a worktree, what happens depends on its commits:
+
+- **Same commit as `HEAD`:** dispatch reuses the branch.
+- **Behind `HEAD`:** dispatch deletes the branch and creates it again from `HEAD`.
+- **Commits that aren't in `HEAD`:** dispatch stops. Inspect the branch, then delete it with `git branch -D` if you don't need it. A squash-merged branch falls into this case.
+
+Dispatch needs a Git repository, and outside one it stops with an error. For other work, start pi yourself and run `/peon <ticket key>`. A bare repository works if its `HEAD` resolves to a commit; an unborn repository doesn't.
+
+Git refuses to create the same branch twice or check it out in two worktrees, so you get one dispatch per ticket and repository, across workspaces. If you rename a branch and drop the ticket key, the board no longer recognises its worktree, and `d` can start a second dispatch.
+
+Uncommitted edits and untracked files stay in your original checkout. The plugin doesn't fetch, copy those files or remove worktrees after failures. Use repositories you've verified: normal Git hooks and checkout filters can run during creation. The plugin never grants Git trust automatically.
+
+Missing directories, permission or trust failures, and unknown API failures stop dispatch rather than falling back to another directory or your focused pane. The board shows dispatch and write failures in red under the search bar.
+
+A new pane's shell can still be initialising after Herdr creates the worktree. The plugin retries startup only when Herdr explicitly returns `agent_pane_busy`, which sends no input and reserves no name. Shell eligibility and pi readiness share a 30-second deadline; timeouts, socket failures and other startup errors are never retried. The plugin then submits `/peon` with the ticket key and URL. Once Herdr acknowledges submission, you return to the board while peon continues in the background. The board doesn't wait for peon's task or plan to finish. Peon must read current details and all comments through Atlassian MCP. It uses the prepared worktree and branch rather than treating that fresh branch as existing work or creating another. Dispatch authorises read-only intake and planning, not code changes, Jira top-ups or automatic reassignment. You must approve the resulting plan separately.
+
+If creation, startup or prompt delivery fails or times out, the board shows the stage it stopped at and resends nothing. Press `d` again. If Herdr created the worktree, the board opens it, and you can start pi or run `/peon <ticket key>` there yourself. Otherwise the board starts a new dispatch.
+
+### Remove a dispatch
+
+To remove a dispatch:
+
+1. Stop the agent in the ticket's workspace, but keep the workspace open. If you've already closed the workspace, press `d` on the ticket to reopen it.
+2. Run `herdr worktree list` and note the workspace's `open_workspace_id`.
+3. Run `herdr worktree remove --workspace <id>`. This deletes the checkout and closes the workspace, but keeps the branch. Herdr refuses to remove a checkout with uncommitted changes unless you add `--force`.
+
+`git worktree remove` also deletes the checkout, but it can leave an agent running.
+
+The state folder, `${XDG_STATE_HOME:-~/.local/state}/herdr-jira-board/`, holds only `view.json`. Earlier versions left `*.jsonl` dispatch records there. The plugin ignores them, and you can delete them.
 
 ## Update Jira
 
-Every edit starts from the `e` menu. Every write requires a submit/cancel confirmation showing the ticket and proposed change. Before each write, a search checks that the ticket is still in the board filter and sprint from the last refresh. Dispatch checks a freshly loaded scope. If the sprint closes while the board is open, writes still pass this check until you press `r`.
+Every edit starts from the `e` menu. Every write requires a submit/cancel confirmation showing the ticket and proposed change. Before each write, a search checks that the ticket is still in the board filter and sprint from the last refresh. A new dispatch checks a freshly loaded scope. If the sprint closes while the board is open, writes still pass this check until you press `r`.
 
 After you submit, the board reopens at once with the change applied and sends the write in the background. Writes run one at a time, in order. While a write is in flight, its Status cell shows `◌` and the line under the search bar shows the number pending. When Jira confirms the write, the board reads the ticket back, so any field a workflow changed also shows. What happens when a write fails depends on the failure:
 

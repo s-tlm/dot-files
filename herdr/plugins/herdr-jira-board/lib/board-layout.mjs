@@ -39,7 +39,7 @@ export const statusStyle = status => STATUS_BY_NAME.get(String(status?.name ?? '
   ?? CATEGORY_STYLES[status?.statusCategory?.key] ?? null;
 const isDone = status => status?.statusCategory?.key === 'done' || String(status?.name ?? '').trim().toLowerCase() === 'done';
 
-const MARKS = { pending: { glyph: '◌' }, warning: { glyph: '!', style: { colour: PALETTE.red, bold: true } } };
+const MARKS = { worktree: { glyph: '●' }, pending: { glyph: '◌' }, warning: { glyph: '!', style: { colour: PALETTE.red, bold: true } } };
 
 const DAY = 86_400_000;
 export function ageColour(created, now) {
@@ -158,7 +158,7 @@ export function renderBoardFrame({
       const done = isDone(fields.status);
       const assigneeStyle = !fields.assignee ? { colour: PALETTE.overlay }
         : me && fields.assignee.accountId === me ? { colour: PALETTE.lavender } : null;
-      // ◌ marks a write still in flight; ! marks one Jira may not have applied.
+      // ● marks a ticket with a worktree; ◌ marks a write still in flight; ! marks one Jira may not have applied.
       const mark = MARKS[marks[issue.key]];
       table = cells([`${selected ? '›' : ' '} ${plain(issue.key)}`, createdDate(fields.created), fields.summary,
         `${mark ? `${mark.glyph} ` : ''}${plain(fields.status?.name)}`, fields.assignee?.displayName ?? 'Unassigned'],
