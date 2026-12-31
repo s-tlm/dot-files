@@ -269,7 +269,7 @@ test('dispatch uses argv-safe cwd, explicit pane and awaited readiness', async t
   const result = await f.client.dispatch('DATA-123', f.origin, { cwd: nested, ...target });
   assert.deepEqual(methods(f), ['worktree.list', 'worktree.create', 'agent.start', 'agent.get', 'agent.prompt']);
   assert.deepEqual(f.requests[0].params, { cwd: nested });
-  assert.deepEqual(f.requests[1].params, { cwd: f.cwd, branch: 'feat/data-123', base: f.base, label: 'DATA-123', focus: false });
+  assert.deepEqual(f.requests[1].params, { cwd: f.cwd, branch: 'data-123/work', base: f.base, label: 'DATA-123', focus: false });
   assert.match(result.name, /^jira-[a-f0-9]{27}$/);
   assert.deepEqual(f.requests[2].params, { name: result.name, kind: 'pi', pane_id: 'w2:p1', args: [], timeout_ms: 30_000 });
   assert.deepEqual(f.requests[3].params, { target: result.name });
@@ -326,11 +326,11 @@ test('Git dispatch creates a native registered worktree and keeps source edits u
   assert.deepEqual(f.requests.map(request => request.method),
     ['worktree.list', 'worktree.create', 'agent.start', 'agent.get', 'agent.prompt']);
   assert.deepEqual(f.requests[0].params, { cwd: nested });
-  assert.deepEqual(f.requests[1].params, { cwd: f.cwd, branch: 'feat/data-123', base: f.base, label: 'DATA-123 - Fix the loader', focus: false });
+  assert.deepEqual(f.requests[1].params, { cwd: f.cwd, branch: 'data-123/fix-the-loader', base: f.base, label: 'DATA-123 - Fix the loader', focus: false });
   assert.equal(f.requests[2].params.pane_id, 'w2:p1');
   assert.deepEqual(f.requests[2].params.args, []);
   assert.equal(result.workspace_id, 'w2');
-  assert.equal(result.branch, 'feat/data-123');
+  assert.equal(result.branch, 'data-123/fix-the-loader');
   assert.equal(result.pane_id, 'w2:p1');
   assert.equal(await readFile(join(f.checkout, 'seed.txt'), 'utf8'), 'committed\n');
   assert.equal(await readFile(join(f.cwd, 'seed.txt'), 'utf8'), 'dirty\n');
@@ -339,7 +339,7 @@ test('Git dispatch creates a native registered worktree and keeps source edits u
   const prompt = f.requests.at(-1).params.text;
   assert.ok(prompt.startsWith('/peon DATA-123 '));
   assert.equal(Object.hasOwn(f.requests.at(-1).params, 'wait'), false);
-  for (const text of ['fresh Herdr-managed worktree', 'feat/data-123', 'not evidence', 'Do not create another worktree or branch', 'No code or Jira changes until separate approval']) assert.ok(prompt.includes(text), text);
+  for (const text of ['fresh Herdr-managed worktree', 'data-123/fix-the-loader', 'not evidence', 'Do not create another worktree or branch', 'No code or Jira changes until separate approval']) assert.ok(prompt.includes(text), text);
   await assert.rejects(new Herdr(f.options).dispatch('DATA-123', f.origin, target), code('WORKTREE_EXISTS'));
   assert.equal(count(f, 'worktree.create'), 1);
   assert.equal(count(f, 'agent.prompt'), 1);
@@ -363,12 +363,12 @@ test('listed worktrees and diverged ticket branches block creation and keep the 
     const f = await fixture(t, ({ socket, request, reply }) => {
       if (kind !== 'listed' || request.method !== 'worktree.list') return false;
       reply(socket, request, { type: 'worktree_list', source: { source_checkout_path: f.cwd },
-        worktrees: [{ path: f.checkout, branch: 'feat/data-1' }] });
+        worktrees: [{ path: f.checkout, branch: 'data-1/work' }] });
       return true;
     });
     let tip;
     if (kind === 'ahead') {
-      await git(f, 'checkout', '--quiet', '-b', 'feat/data-1');
+      await git(f, 'checkout', '--quiet', '-b', 'data-1/work');
       await commit(f);
       tip = await git(f, 'rev-parse', 'HEAD');
       await git(f, 'checkout', '--quiet', 'main');
@@ -380,30 +380,30 @@ test('listed worktrees and diverged ticket branches block creation and keep the 
       return true;
     });
     assertNothingCreated(f);
-    if (tip) assert.equal(await git(f, 'rev-parse', 'feat/data-1'), tip);
+    if (tip) assert.equal(await git(f, 'rev-parse', 'data-1/work'), tip);
   }
 });
 
 test('a leftover ticket branch behind HEAD is recreated from the current HEAD', async t => {
   const f = await fixture(t);
-  await git(f, 'branch', 'feat/data-1');
+  await git(f, 'branch', 'data-1/work');
   await commit(f);
   const head = await git(f, 'rev-parse', 'HEAD');
   await f.client.dispatch('DATA-1', f.origin, target);
   assert.equal(f.requests.find(request => request.method === 'worktree.create').params.base, head);
-  assert.equal(await git(f, 'rev-parse', 'feat/data-1'), head);
+  assert.equal(await git(f, 'rev-parse', 'data-1/work'), head);
   assert.equal(count(f, 'agent.prompt'), 1);
 });
 
 test('a leftover branch Git refuses to delete is reported and creates nothing', async t => {
   const f = await fixture(t);
-  await git(f, 'branch', 'feat/data-1');
+  await git(f, 'branch', 'data-1/work');
   await commit(f);
-  const lock = join(f.cwd, '.git', 'refs', 'heads', 'feat', 'data-1.lock');
+  const lock = join(f.cwd, '.git', 'refs', 'heads', 'data-1', 'work.lock');
   await writeFile(lock, '');
   await assert.rejects(f.client.dispatch('DATA-1', f.origin, target), error => {
     assert.equal(error.code, 'BRANCH_DELETE');
-    assert.match(error.message, /Couldn't delete the old branch feat\/data-1\./);
+    assert.match(error.message, /Couldn't delete the old branch data-1\/work\./);
     return true;
   });
   assertNothingCreated(f);
@@ -413,13 +413,13 @@ test('a leftover branch Git refuses to delete is reported and creates nothing', 
 
 test('an existing ticket branch at HEAD without a worktree is reused', async t => {
   const f = await fixture(t);
-  await git(f, 'branch', 'feat/data-1');
+  await git(f, 'branch', 'data-1/work');
   const result = await f.client.dispatch('DATA-1', f.origin, target);
-  assert.equal(result.branch, 'feat/data-1');
+  assert.equal(result.branch, 'data-1/work');
   const create = f.requests.find(request => request.method === 'worktree.create');
-  assert.deepEqual(create.params, { cwd: f.cwd, branch: 'feat/data-1', base: f.base, label: 'DATA-1', focus: false });
+  assert.deepEqual(create.params, { cwd: f.cwd, branch: 'data-1/work', base: f.base, label: 'DATA-1', focus: false });
   assert.equal((await exec('git', ['-C', f.checkout, 'rev-parse', 'HEAD'], { env: f.gitEnv })).stdout.trim(), f.base);
-  assert.match(f.requests.at(-1).params.text, /fresh Herdr-managed worktree on feat\/data-1, created for this dispatch\. /);
+  assert.match(f.requests.at(-1).params.text, /fresh Herdr-managed worktree on data-1\/work, created for this dispatch\. /);
 });
 
 test('unborn repositories fail before any worktree or pane mutation', async t => {
@@ -511,7 +511,7 @@ test('invalid worktree creation responses never start pi or retry automatically'
     value => ({ ...value, root_pane: { ...value.root_pane, pane_id: 'bad\npane' } }),
     value => ({ ...value, root_pane: { ...value.root_pane, workspace_id: 'w9' } }),
     value => ({ ...value, root_pane: { ...value.root_pane, tab_id: 'w2:t9' } }),
-    value => ({ ...value, worktree: { ...value.worktree, branch: 'feat/data-999' } }),
+    value => ({ ...value, worktree: { ...value.worktree, branch: 'data-999/work' } }),
     value => ({ ...value, worktree: { ...value.worktree, is_linked_worktree: false } }),
     value => ({ ...value, worktree: { ...value.worktree, open_workspace_id: 'w9' } }),
     value => value,
@@ -524,7 +524,7 @@ test('invalid worktree creation responses never start pi or retry automatically'
         type: 'worktree_created', workspace: { workspace_id: 'w2' },
         tab: { tab_id: 'w2:t1', workspace_id: 'w2' },
         root_pane: { pane_id: 'w2:p1', workspace_id: 'w2', tab_id: 'w2:t1', cwd: f.cwd },
-        worktree: { path: f.cwd, branch: 'feat/data-1', is_linked_worktree: true, open_workspace_id: 'w2' },
+        worktree: { path: f.cwd, branch: 'data-1/work', is_linked_worktree: true, open_workspace_id: 'w2' },
       }));
       return true;
     });
@@ -865,6 +865,19 @@ test('dispatch writes nothing under XDG_STATE_HOME and ignores leftover records'
   }
 });
 
+test('dispatch names the branch after the ticket and its summary', async t => {
+  for (const [title, branch] of [
+    ['Kick: Stripe Checkout tax (reference ID)', 'data-1/kick-stripe-checkout-tax-reference-id'],
+    ['  Café – "déjà vu"/../main  ', 'data-1/cafe-deja-vu-main'],
+    ['one two three four five six seven eight nine ten eleven', 'data-1/one-two-three-four-five-six-seven-eight-nine-ten'],
+    ['x'.repeat(80), `data-1/${'x'.repeat(50)}`],
+    ['日本語', 'data-1/work'], [undefined, 'data-1/work'],
+  ]) {
+    const f = await fixture(t);
+    assert.equal((await f.client.dispatch('DATA-1', f.origin, { ...target, title })).branch, branch);
+  }
+});
+
 test('matchWorktrees matches the whole ticket key in a branch, ignoring case', () => {
   const entries = branches => branches.map(branch => ({ path: '/tmp/repo', branch }));
   const found = ['feat/data-123', 'data-123/some-slug', 'feat/DATA-123-slug', 'DATA-123', 'fix_data-123_x'];
@@ -917,10 +930,10 @@ test('openWorktree focuses a single match, labels only a new workspace, and star
   }
 });
 
-test('openWorktree prefers the exact feat branch among several matches, else lists them', async t => {
+test('openWorktree prefers the dispatch branch among several matches, else lists them', async t => {
   const others = [{ path: '/tmp/one', branch: 'data-1/slug' }, { path: '/tmp/two\u202e', branch: 'feat/DATA-1-slug' }];
-  const exact = await openFixture(t, [...others, { path: '/tmp/exact', branch: 'feat/data-1' }]);
-  assert.equal((await exact.client.openWorktree('DATA-1', exact.cwd)).path, '/tmp/exact');
+  const exact = await openFixture(t, [...others, { path: '/tmp/exact', branch: 'data-1/fix-the-loader' }]);
+  assert.equal((await exact.client.openWorktree('DATA-1', exact.cwd, 'Fix the loader')).path, '/tmp/exact');
   const f = await openFixture(t, others);
   await assert.rejects(f.client.openWorktree('DATA-1', f.cwd), error => {
     assert.equal(error.code, 'WORKTREE_AMBIGUOUS');

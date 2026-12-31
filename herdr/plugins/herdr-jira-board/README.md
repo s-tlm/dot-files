@@ -86,7 +86,7 @@ If there are no active sprints or more than one, the browser shows an explicit e
 
 The search bar and footer span the full pane, with thin separators and muted key-label hints matching herdr-bar. The table has aligned **Ticket ID**, **Created**, **Name**, **Status** and **Assignee** headers. **Created** shows the ticket's creation date as `YYYY-MM-DD`, in Jira's time zone. **Name** shows the Jira summary. The sorted column's heading shows `▼`. Long values use an ellipsis without shifting adjacent columns; actions always use the original ticket key.
 
-A `●` before a ticket's status means that a worktree of the repository you opened the board from has a branch containing its key, such as `feat/data-123` or `data-123/fix-loader`. This includes worktrees you made by hand. Matching ignores case and uses whole numbers, so `DATA-12` doesn't match `data-123`. A worktree in the middle of a rebase or bisect counts as being on the branch it returns to. The pending (`◌`) and uncertain (`!`) [write markers](#update-jira) take priority over `●`. Outside a Git repository, the board shows no markers and no alert. The markers load when the board opens, when you press `r` and after a dispatch. If the worktree list can't load, the board shows an alert and keeps working.
+A `●` before a ticket's status means that a worktree of the repository you opened the board from has a branch containing its key, such as `data-123/fix-loader` or `feat/data-123`. This includes worktrees you made by hand. Matching ignores case and uses whole numbers, so `DATA-12` doesn't match `data-123`. A worktree in the middle of a rebase or bisect counts as being on the branch it returns to. The pending (`◌`) and uncertain (`!`) [write markers](#update-jira) take priority over `●`. Outside a Git repository, the board shows no markers and no alert. The markers load when the board opens, when you press `r` and after a dispatch. If the worktree list can't load, the board shows an alert and keeps working.
 
 Colours show each ticket's state and age. They use Catppuccin Mocha 24-bit colours, matching the Herdr theme:
 
@@ -140,13 +140,13 @@ The ticket's worktree and its branch name are the only dispatch state. What `d` 
 
 ### Open an existing worktree
 
-If the ticket has a worktree, `d` opens or focuses it in Herdr and closes the board. It doesn't start an agent, send a prompt or check Jira. A newly opened workspace gets the same `<ticket key> - <summary>` name as a dispatch, and one that's already open keeps its name. If several worktrees match, the board uses the one on `feat/<project>-<number>`. If none of them is on that branch, it lists their paths and stops. If you deleted the checkout folder by hand, the board stops and tells you to run `git worktree prune`.
+If the ticket has a worktree, `d` opens or focuses it in Herdr and closes the board. It doesn't start an agent, send a prompt or check Jira. A newly opened workspace gets the same `<ticket key> - <summary>` name as a dispatch, and one that's already open keeps its name. If several worktrees match, the board uses the one on the branch that a dispatch would create. If none of them is on that branch, it lists their paths and stops. If you deleted the checkout folder by hand, the board stops and tells you to run `git worktree prune`.
 
 ### Start a new dispatch
 
-If the ticket has no worktree, the board checks the ticket's Jira scope. Herdr then creates `feat/<project>-<number>`, in lower case, from your checkout's committed `HEAD`. The plugin checks that the new checkout is at that commit before pi starts. Herdr registers and groups the worktree workspace automatically, names it `<ticket key> - <summary>`, such as `DATA-123 - Fix the loader`, and uses your configured `worktrees.directory` or its default under `~/.herdr/worktrees/`. Pi starts in the new workspace's root pane without changing your focus, and the board stays open.
+If the ticket has no worktree, the board checks the ticket's Jira scope. Herdr then creates `<project>-<number>/<summary>`, such as `data-123/fix-the-loader`, from your checkout's committed `HEAD`. The summary part is in lower case with hyphens, and holds up to 50 characters. Peon names its own branches the same way. The plugin checks that the new checkout is at that commit before pi starts. Herdr registers and groups the worktree workspace automatically, names it `<ticket key> - <summary>`, such as `DATA-123 - Fix the loader`, and puts the checkout in `<repository>/<branch>` under your configured `worktrees.directory`, or `~/.herdr/worktrees/` by default. The folder name uses `-` for the `/` in the branch, such as `data-123-fix-the-loader`. Pi starts in the new workspace's root pane without changing your focus, and the board stays open.
 
-If `feat/<project>-<number>` already exists without a worktree, what happens depends on its commits:
+If that branch already exists without a worktree, what happens depends on its commits:
 
 - **Same commit as `HEAD`:** dispatch reuses the branch.
 - **Behind `HEAD`:** dispatch deletes the branch and creates it again from `HEAD`. If Git refuses the delete, dispatch stops.

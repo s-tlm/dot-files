@@ -185,6 +185,23 @@ requests, "Squad-data playbook" says where to look.
   `build/`.
   If the task already gave you a prepared branch, for example a Herdr
   worktree, use it instead.
+- Use a worktree instead of `git checkout` when the task asks for one, or
+  when the plan needs a second PR or another repo. Create one per branch,
+  only with this command, so every worktree has the same naming:
+
+  ```bash
+  git -C <repo> fetch origin main
+  herdr worktree create --cwd <repo> --branch <branch> \
+    --base "$(git -C <repo> rev-parse origin/main)" \
+    --label "<KEY> - <summary>" --no-focus
+  ```
+
+  Herdr puts it in `~/.herdr/worktrees/<repo>/<branch>`, with `-` for each
+  `/` in the branch. Don't pass `--path`, and don't create sibling folders
+  such as `../<repo>-data-<num>`. Keep `--base` as a commit ID, because
+  `--base origin/main` makes the branch track `main`. Tell two branches for
+  one ticket apart by their slugs, not by a folder suffix. If Herdr fails,
+  report the error instead of falling back to `git worktree add`.
 - Launch one `peon-worker` per task that has no unfinished dependencies,
   all in one message so they run in parallel. Run the remaining tasks in
   later waves as their dependencies finish. Workers share your checkout, so
