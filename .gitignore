@@ -4,3 +4,7 @@ lazy-lock.json
 *.bak
 # Written by `herdr integration install pi` through the ~/.pi/agent/extensions symlink.
 pi/extensions/herdr-*
+
+# Machine-local pi config (secrets and local-only instructions)
+pi/AGENTS.md
+pi/mcp.json
